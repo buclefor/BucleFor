@@ -1,0 +1,8 @@
+{
+  "name": "CodigoNeo",
+  "displayName": "CodigoNeo",
+  "bundleId": "com.codigoneo.app",
+  "version": "1.0",
+  "minimumOS": "14.0",
+  "infoPlist": {}
+}

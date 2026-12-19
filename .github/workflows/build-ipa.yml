@@ -1,9 +1,22 @@
-name: Build unsigned IPA
+name: Build and release IPA
 
 on:
   push:
     branches: [main]
+    paths-ignore:
+      - "README.md"
   workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: build-ipa
+  cancel-in-progress: true
+
+env:
+  # Number of releases to keep; older ones are deleted after each build.
+  RELEASES_TO_KEEP: 5
 
 jobs:
   build:
@@ -12,28 +25,42 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v4
 
+      - name: Generate Info.plist from app.json
+        run: |
+          set -euo pipefail
+          mkdir -p build
+          python3 scripts/make_info_plist.py app.json build/Info.plist "${{ github.run_number }}" >> "$GITHUB_ENV"
+
       - name: Compile app binary
         run: |
           set -euo pipefail
           SDK_PATH="$(xcrun --sdk iphoneos --show-sdk-path)"
-          APP_DIR="build/Payload/CodigoNeo.app"
+          APP_DIR="build/Payload/${APP_EXECUTABLE}.app"
+          echo "APP_DIR=$APP_DIR" >> "$GITHUB_ENV"
           mkdir -p "$APP_DIR"
           xcrun --sdk iphoneos swiftc \
-            -target arm64-apple-ios14.0 \
+            -target "arm64-apple-ios${APP_MIN_OS}" \
             -sdk "$SDK_PATH" \
             -parse-as-library \
             -O \
             Sources/*.swift \
-            -o "$APP_DIR/CodigoNeo"
+            -o "$APP_DIR/${APP_EXECUTABLE}"
 
-      - name: Bundle resources
+      - name: Generate icons and bundle resources
         run: |
           set -euo pipefail
-          APP_DIR="build/Payload/CodigoNeo.app"
-          cp Resources/Info.plist "$APP_DIR/Info.plist"
-          cp Resources/AppIcon60x60@2x.png Resources/AppIcon60x60@3x.png "$APP_DIR/"
-          cp Resources/AppIcon76x76@2x~ipad.png Resources/AppIcon83.5x83.5@2x~ipad.png "$APP_DIR/"
-          plutil -convert binary1 "$APP_DIR/Info.plist"
+          cp build/Info.plist "$APP_DIR/Info.plist"
+          make_icon() {
+            sips -s format png -z "$1" "$1" icon.png --out "$APP_DIR/$2" > /dev/null
+          }
+          make_icon 120 "AppIcon60x60@2x.png"
+          make_icon 180 "AppIcon60x60@3x.png"
+          make_icon 152 "AppIcon76x76@2x~ipad.png"
+          make_icon 167 "AppIcon83.5x83.5@2x~ipad.png"
+          # Any extra files (images, sounds, JSON...) placed in Resources/ are copied into the app.
+          if [ -d Resources ]; then
+            cp -R Resources/. "$APP_DIR/"
+          fi
           # Ad-hoc signature only; SideStore / LiveContainer re-sign it with your certificate.
           codesign --force --sign - --timestamp=none "$APP_DIR"
 
@@ -41,10 +68,29 @@ jobs:
         run: |
           set -euo pipefail
           cd build
-          zip -qry CodigoNeo.ipa Payload
+          zip -qry "${APP_EXECUTABLE}.ipa" Payload
 
-      - name: Upload IPA
-        uses: actions/upload-artifact@v4
-        with:
-          name: CodigoNeo-ipa
-          path: build/CodigoNeo.ipa
+      - name: Publish release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          TAG="v${APP_VERSION}-build${{ github.run_number }}"
+          gh release create "$TAG" "build/${APP_EXECUTABLE}.ipa" \
+            --repo "$GITHUB_REPOSITORY" \
+            --target "$GITHUB_SHA" \
+            --title "${APP_EXECUTABLE} ${APP_VERSION} (build ${{ github.run_number }})" \
+            --notes "Built from ${GITHUB_SHA::7}: ${{ github.event.head_commit.message || 'manual run' }}" \
+            --latest
+          echo "Direct download: https://github.com/${GITHUB_REPOSITORY}/releases/latest/download/${APP_EXECUTABLE}.ipa" >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Delete old releases
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          gh release list --repo "$GITHUB_REPOSITORY" --limit 100 --json tagName,createdAt \
+            --jq "sort_by(.createdAt) | reverse | .[${RELEASES_TO_KEEP}:][].tagName" |
+          while read -r tag; do
+            gh release delete "$tag" --repo "$GITHUB_REPOSITORY" --yes --cleanup-tag
+          done
