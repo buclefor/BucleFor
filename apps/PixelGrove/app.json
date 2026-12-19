@@ -1,0 +1,11 @@
+{
+  "name": "PixelGrove",
+  "displayName": "Pixel Grove",
+  "bundleId": "com.codigoneo.pixelgrove",
+  "version": "1.0",
+  "minimumOS": "14.0",
+  "infoPlist": {
+    "UIStatusBarHidden": true,
+    "UIRequiresFullScreen": true
+  }
+}

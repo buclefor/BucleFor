@@ -4,7 +4,7 @@ on:
   push:
     branches: [main]
     paths-ignore:
-      - "README.md"
+      - "**.md"
   workflow_dispatch:
 
 permissions:
@@ -19,8 +19,30 @@ env:
   RELEASES_TO_KEEP: 5
 
 jobs:
+  list-apps:
+    runs-on: ubuntu-latest
+    outputs:
+      apps: ${{ steps.list.outputs.apps }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Find every app folder
+        id: list
+        run: |
+          set -euo pipefail
+          echo "apps=$(cd apps && ls -d */ | sed 's#/$##' | jq -R . | jq -cs .)" >> "$GITHUB_OUTPUT"
+
   build:
+    needs: list-apps
     runs-on: macos-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        app: ${{ fromJson(needs.list-apps.outputs.apps) }}
+    defaults:
+      run:
+        working-directory: apps/${{ matrix.app }}
     steps:
       - name: Checkout
         uses: actions/checkout@v4
@@ -29,7 +51,7 @@ jobs:
         run: |
           set -euo pipefail
           mkdir -p build
-          python3 scripts/make_info_plist.py app.json build/Info.plist "${{ github.run_number }}" >> "$GITHUB_ENV"
+          python3 ../../scripts/make_info_plist.py app.json build/Info.plist "${{ github.run_number }}" >> "$GITHUB_ENV"
 
       - name: Compile app binary
         run: |
@@ -70,19 +92,39 @@ jobs:
           cd build
           zip -qry "${APP_EXECUTABLE}.ipa" Payload
 
+      - name: Upload IPA
+        uses: actions/upload-artifact@v4
+        with:
+          name: ipa-${{ matrix.app }}
+          path: apps/${{ matrix.app }}/build/*.ipa
+          if-no-files-found: error
+
+  release:
+    needs: build
+    runs-on: ubuntu-latest
+    steps:
+      - name: Download every IPA
+        uses: actions/download-artifact@v4
+        with:
+          pattern: ipa-*
+          merge-multiple: true
+          path: dist
+
       - name: Publish release
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-          TAG="v${APP_VERSION}-build${{ github.run_number }}"
-          gh release create "$TAG" "build/${APP_EXECUTABLE}.ipa" \
+          TAG="build${{ github.run_number }}"
+          gh release create "$TAG" dist/*.ipa \
             --repo "$GITHUB_REPOSITORY" \
             --target "$GITHUB_SHA" \
-            --title "${APP_EXECUTABLE} ${APP_VERSION} (build ${{ github.run_number }})" \
+            --title "Apps (build ${{ github.run_number }})" \
             --notes "Built from ${GITHUB_SHA::7}: ${{ github.event.head_commit.message || 'manual run' }}" \
             --latest
-          echo "Direct download: https://github.com/${GITHUB_REPOSITORY}/releases/latest/download/${APP_EXECUTABLE}.ipa" >> "$GITHUB_STEP_SUMMARY"
+          for ipa in dist/*.ipa; do
+            echo "Direct download: https://github.com/${GITHUB_REPOSITORY}/releases/latest/download/$(basename "$ipa")" >> "$GITHUB_STEP_SUMMARY"
+          done
 
       - name: Delete old releases
         env:
