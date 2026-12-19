@@ -1,0 +1,50 @@
+name: Build unsigned IPA
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: macos-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Compile app binary
+        run: |
+          set -euo pipefail
+          SDK_PATH="$(xcrun --sdk iphoneos --show-sdk-path)"
+          APP_DIR="build/Payload/CodigoNeo.app"
+          mkdir -p "$APP_DIR"
+          xcrun --sdk iphoneos swiftc \
+            -target arm64-apple-ios14.0 \
+            -sdk "$SDK_PATH" \
+            -parse-as-library \
+            -O \
+            Sources/*.swift \
+            -o "$APP_DIR/CodigoNeo"
+
+      - name: Bundle resources
+        run: |
+          set -euo pipefail
+          APP_DIR="build/Payload/CodigoNeo.app"
+          cp Resources/Info.plist "$APP_DIR/Info.plist"
+          cp Resources/AppIcon60x60@2x.png Resources/AppIcon60x60@3x.png "$APP_DIR/"
+          cp Resources/AppIcon76x76@2x~ipad.png Resources/AppIcon83.5x83.5@2x~ipad.png "$APP_DIR/"
+          plutil -convert binary1 "$APP_DIR/Info.plist"
+          # Ad-hoc signature only; SideStore / LiveContainer re-sign it with your certificate.
+          codesign --force --sign - --timestamp=none "$APP_DIR"
+
+      - name: Package IPA
+        run: |
+          set -euo pipefail
+          cd build
+          zip -qry CodigoNeo.ipa Payload
+
+      - name: Upload IPA
+        uses: actions/upload-artifact@v4
+        with:
+          name: CodigoNeo-ipa
+          path: build/CodigoNeo.ipa
