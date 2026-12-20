@@ -1,64 +1,44 @@
 import SpriteKit
 import UIKit
 
-final class Slime {
-    let node = SKNode()
-    let body = SKSpriteNode(texture: Sprites.slime)
-    var health = 2
-    var hopTimer = CGFloat.random(in: 0.2...1.5)
-    var isHopping = false
-
-    init(position: CGPoint) {
-        node.position = position
-        let shadow = SKSpriteNode(texture: Sprites.shadow)
-        shadow.alpha = 0.3
-        shadow.yScale = 1.2
-        node.addChild(shadow)
-        body.anchorPoint = CGPoint(x: 0.5, y: 0.1)
-        node.addChild(body)
-    }
-
-    func resetPose() {
-        node.removeAllActions()
-        body.removeAllActions()
-        body.setScale(1)
-        body.position = .zero
-        body.texture = Sprites.slime
-        isHopping = false
-    }
-}
-
 final class GameScene: SKScene {
-    private let map = GameMap(width: 48, height: 36, seed: 7)
+    private var map = GameMap(width: 48, height: 36, seed: 7)
     private let world = SKNode()
     private let cameraNode = SKCameraNode()
     private let hud = SKNode()
 
     private let hero = SKNode()
     private let heroBody = SKSpriteNode(texture: Sprites.hero(.down, step: 0))
-    private let sword = SKSpriteNode(texture: Sprites.sword)
+    private let heldTool = SKSpriteNode(texture: Sprites.sword)
     private var facing = Facing.down
     private var health = 5
     private let maxHealth = 5
-    private var gemCount = 0
-    private var isAttacking = false
+    private var tools: Set<Tool> = []
+    private var inventory: [Resource: Int] = [.wood: 0, .stone: 0, .gel: 0, .gem: 0]
+    private var isSwinging = false
+    private var actionCooldown: CGFloat = 0
     private var invulnerableTime: CGFloat = 0
     private var walkTime: CGFloat = 0
 
     private var slimes: [Slime] = []
-    private var gems: [SKNode] = []
+    private var harvestables: [Harvestable] = []
+    private var pickups: [Pickup] = []
+    private var pads: [CraftingPad] = []
+    private var payTimer: CGFloat = 0
 
     private var moveInput = CGVector.zero
     private var joystickTouch: UITouch?
     private var joystickOrigin = CGPoint.zero
     private let joystickBase = SKShapeNode(circleOfRadius: 50)
     private let joystickKnob = SKShapeNode(circleOfRadius: 22)
-    private let attackButton = SKShapeNode(circleOfRadius: 40)
     private var heartNodes: [SKSpriteNode] = []
-    private let gemIcon = SKSpriteNode(texture: Sprites.gem)
-    private let gemLabel = SKLabelNode(fontNamed: "Menlo-Bold")
+    private var toolIcons: [Tool: SKSpriteNode] = [:]
+    private var resourceIcons: [Resource: SKSpriteNode] = [:]
+    private var resourceLabels: [Resource: SKLabelNode] = [:]
+    private let hudOrder: [Resource] = [.wood, .stone, .gel, .gem]
     private let vignette = SKSpriteNode(texture: PixelArt.radialTexture(
-        size: 256, inner: .clear, outer: UIColor.black.withAlphaComponent(0.6), innerStop: 0.55))
+        size: 256, inner: .clear, outer: UIColor.black.withAlphaComponent(0.55), innerStop: 0.6))
+    private let sunlight = SKSpriteNode(texture: ProceduralArt.sunlight)
     private let screenFlash = SKSpriteNode(color: .white, size: CGSize(width: 10, height: 10))
 
     private var shakeTime: CGFloat = 0
@@ -70,10 +50,9 @@ final class GameScene: SKScene {
     // MARK: - Setup
 
     override func didMove(to view: SKView) {
-        view.isMultipleTouchEnabled = true
         guard !isSetUp else { return }
         isSetUp = true
-        backgroundColor = PixelArt.color(0x15503A)
+        backgroundColor = PixelArt.color(0x0F3D2E)
         addChild(world)
         addChild(cameraNode)
         camera = cameraNode
@@ -82,6 +61,7 @@ final class GameScene: SKScene {
 
         buildWorld()
         buildHero()
+        buildPads()
         buildAmbience()
         buildHUD()
         for _ in 0..<10 { spawnSlime(animated: false) }
@@ -100,34 +80,52 @@ final class GameScene: SKScene {
         ground.anchorPoint = .zero
         world.addChild(ground)
 
-        let waterFrames = (0..<4).map { map.waterTexture(frame: $0) }
+        let frameCount = 6
+        let waterFrames = (0..<frameCount).map { map.waterTexture(frame: $0, frameCount: frameCount) }
         let water = SKSpriteNode(texture: waterFrames[0])
         water.anchorPoint = .zero
         water.zPosition = 1
-        water.run(.repeatForever(.animate(with: waterFrames, timePerFrame: 0.35)))
+        water.run(.repeatForever(.animate(with: waterFrames, timePerFrame: 0.22)))
         world.addChild(water)
 
-        // Swaying flowers scattered on the grass.
         var rng = SeededGenerator(state: 3)
         for y in 0..<map.height {
-            for x in 0..<map.width where map.tile(x: x, y: y) == .grass && Double.random(in: 0..<1, using: &rng) < 0.1 {
-                let flower = SKSpriteNode(texture: Sprites.flowers[Int.random(in: 0..<3, using: &rng)])
-                flower.anchorPoint = CGPoint(x: 0.5, y: 0)
+            for x in 0..<map.width {
+                let tile = map.tile(x: x, y: y)
                 let center = map.center(x: x, y: y)
-                flower.position = CGPoint(
-                    x: center.x + CGFloat.random(in: -5...5, using: &rng),
-                    y: center.y + CGFloat.random(in: -6...4, using: &rng))
-                flower.zPosition = 2
-                flower.zRotation = -0.15
-                let sway = SKAction.sequence([
-                    .rotate(toAngle: 0.15, duration: 1.1),
-                    .rotate(toAngle: -0.15, duration: 1.1)
-                ])
-                sway.timingMode = .easeInEaseOut
-                flower.run(.sequence([.wait(forDuration: Double.random(in: 0...1.5, using: &rng)), .repeatForever(sway)]))
-                world.addChild(flower)
+                if tile == .tree || tile == .rock {
+                    let isTree = tile == .tree
+                    let textures = isTree ? Sprites.trees : Sprites.rocks
+                    let item = Harvestable(
+                        kind: isTree ? .tree : .rock, tileX: x, tileY: y, center: center,
+                        texture: textures[Int.random(in: 0..<textures.count, using: &rng)],
+                        isDecoration: map.isBorder(x: x, y: y))
+                    item.node.zPosition = depth(item.node.position.y)
+                    item.shadow.zPosition = 3
+                    item.stump.zPosition = 4
+                    world.addChild(item.shadow)
+                    world.addChild(item.stump)
+                    world.addChild(item.node)
+                    if !item.isDecoration { harvestables.append(item) }
+                } else if tile == .grass && Double.random(in: 0..<1, using: &rng) < 0.14 {
+                    addSwayingPlant(near: center, using: &rng)
+                }
             }
         }
+    }
+
+    private func addSwayingPlant(near center: CGPoint, using rng: inout SeededGenerator) {
+        let plant = SKSpriteNode(texture: Sprites.flowers[Int.random(in: 0..<Sprites.flowers.count, using: &rng)])
+        plant.anchorPoint = CGPoint(x: 0.5, y: 0)
+        plant.position = CGPoint(
+            x: center.x + CGFloat.random(in: -5...5, using: &rng),
+            y: center.y + CGFloat.random(in: -6...4, using: &rng))
+        plant.zPosition = 2
+        plant.zRotation = -0.12
+        let sway = SKAction.sequence([.rotate(toAngle: 0.12, duration: 1.1), .rotate(toAngle: -0.12, duration: 1.1)])
+        sway.timingMode = .easeInEaseOut
+        plant.run(.sequence([.wait(forDuration: Double.random(in: 0...1.5, using: &rng)), .repeatForever(sway)]))
+        world.addChild(plant)
     }
 
     private func buildHero() {
@@ -137,11 +135,22 @@ final class GameScene: SKScene {
         hero.addChild(shadow)
         heroBody.anchorPoint = CGPoint(x: 0.5, y: 0.08)
         hero.addChild(heroBody)
-        sword.anchorPoint = CGPoint(x: 0.5, y: 0)
-        sword.position = CGPoint(x: 0, y: 6)
-        sword.isHidden = true
-        hero.addChild(sword)
+        heldTool.position = CGPoint(x: 0, y: 6)
+        heldTool.isHidden = true
+        hero.addChild(heldTool)
         world.addChild(hero)
+    }
+
+    private func buildPads() {
+        let spawn = map.spawnPoint
+        let tile = CGFloat(GameMap.tileSize)
+        for (index, tool) in Tool.allCases.enumerated() {
+            let offset = index == 0 ? -2.2 * tile : 2.2 * tile
+            let pad = CraftingPad(tool: tool, position: CGPoint(x: spawn.x + offset, y: spawn.y + 1.5 * tile))
+            pad.node.zPosition = 5
+            world.addChild(pad.node)
+            pads.append(pad)
+        }
     }
 
     private func buildAmbience() {
@@ -182,28 +191,31 @@ final class GameScene: SKScene {
         world.addChild(leaves)
 
         // Soft cloud shadows drifting over the whole forest.
-        let cloudTexture = PixelArt.radialTexture(size: 64, inner: UIColor.black.withAlphaComponent(0.16), outer: .clear, innerStop: 0.35)
+        let cloudTexture = PixelArt.radialTexture(size: 64, inner: UIColor.black.withAlphaComponent(0.14), outer: .clear, innerStop: 0.35)
         for index in 0..<5 {
             let cloud = SKSpriteNode(texture: cloudTexture, size: CGSize(width: 220, height: 130))
             cloud.zPosition = 45
-            let y = CGFloat(index) / 5 * map.pixelHeight + 40
             let startX = CGFloat(index * 170).truncatingRemainder(dividingBy: map.pixelWidth)
-            cloud.position = CGPoint(x: startX, y: y)
-            let span = map.pixelWidth + 300
+            cloud.position = CGPoint(x: startX, y: CGFloat(index) / 5 * map.pixelHeight + 40)
             let speed: CGFloat = 9
             let firstLeg = SKAction.moveTo(x: map.pixelWidth + 150, duration: Double((map.pixelWidth + 150 - startX) / speed))
-            let loop = SKAction.sequence([.moveTo(x: -150, duration: 0), .moveTo(x: map.pixelWidth + 150, duration: Double(span / speed))])
+            let loop = SKAction.sequence([
+                .moveTo(x: -150, duration: 0),
+                .moveTo(x: map.pixelWidth + 150, duration: Double((map.pixelWidth + 300) / speed))
+            ])
             cloud.run(.sequence([firstLeg, .repeatForever(loop)]))
             world.addChild(cloud)
         }
     }
 
     private func buildHUD() {
-        vignette.zPosition = 0
+        sunlight.blendMode = .add
+        sunlight.anchorPoint = CGPoint(x: 0.5, y: 1)
+        hud.addChild(sunlight)
+        vignette.zPosition = 1
         hud.addChild(vignette)
-
         screenFlash.alpha = 0
-        screenFlash.zPosition = 1
+        screenFlash.zPosition = 2
         hud.addChild(screenFlash)
 
         for _ in 0..<maxHealth {
@@ -213,36 +225,42 @@ final class GameScene: SKScene {
             hud.addChild(heart)
             heartNodes.append(heart)
         }
-
-        gemIcon.setScale(4)
-        gemIcon.zPosition = 10
-        hud.addChild(gemIcon)
-        gemLabel.fontSize = 28
-        gemLabel.horizontalAlignmentMode = .left
-        gemLabel.verticalAlignmentMode = .center
-        gemLabel.zPosition = 10
-        gemLabel.text = "0"
-        hud.addChild(gemLabel)
+        for tool in Tool.allCases {
+            let icon = SKSpriteNode(texture: tool.texture)
+            icon.setScale(3)
+            icon.zRotation = -.pi / 4
+            icon.zPosition = 10
+            icon.isHidden = true
+            hud.addChild(icon)
+            toolIcons[tool] = icon
+        }
+        for resource in hudOrder {
+            let icon = SKSpriteNode(texture: resource.texture)
+            icon.setScale(3.5)
+            icon.zPosition = 10
+            hud.addChild(icon)
+            resourceIcons[resource] = icon
+            let label = SKLabelNode(fontNamed: "Menlo-Bold")
+            label.fontSize = 22
+            label.horizontalAlignmentMode = .left
+            label.verticalAlignmentMode = .center
+            label.zPosition = 10
+            label.text = "0"
+            hud.addChild(label)
+            resourceLabels[resource] = label
+        }
 
         joystickBase.strokeColor = UIColor.white.withAlphaComponent(0.5)
         joystickBase.fillColor = UIColor.white.withAlphaComponent(0.08)
         joystickBase.lineWidth = 3
         joystickBase.zPosition = 10
+        joystickBase.alpha = 0
         hud.addChild(joystickBase)
         joystickKnob.strokeColor = .clear
         joystickKnob.fillColor = UIColor.white.withAlphaComponent(0.45)
         joystickKnob.zPosition = 11
+        joystickKnob.alpha = 0
         hud.addChild(joystickKnob)
-
-        attackButton.strokeColor = UIColor.white.withAlphaComponent(0.5)
-        attackButton.fillColor = PixelArt.color(0xB13E53, alpha: 0.35)
-        attackButton.lineWidth = 3
-        attackButton.zPosition = 10
-        let icon = SKSpriteNode(texture: Sprites.sword)
-        icon.setScale(4)
-        icon.zRotation = -.pi / 4
-        attackButton.addChild(icon)
-        hud.addChild(attackButton)
     }
 
     private func layoutHUD() {
@@ -250,20 +268,28 @@ final class GameScene: SKScene {
         // Keep roughly eleven tiles across the shorter side of the screen.
         cameraNode.setScale(CGFloat(11 * GameMap.tileSize) / min(width, height))
 
+        let top = height / 2 - 34
+        sunlight.size = CGSize(width: width, height: height * 0.7)
+        sunlight.position = CGPoint(x: 0, y: height / 2)
         vignette.size = CGSize(width: width * 1.2, height: height * 1.2)
         screenFlash.size = size
+        let left = -width / 2 + 60
         for (index, heart) in heartNodes.enumerated() {
-            heart.position = CGPoint(x: -width / 2 + 40 + CGFloat(index) * 34, y: height / 2 - 70)
+            heart.position = CGPoint(x: left + CGFloat(index) * 34, y: top)
         }
-        gemIcon.position = CGPoint(x: width / 2 - 90, y: height / 2 - 70)
-        gemLabel.position = CGPoint(x: width / 2 - 68, y: height / 2 - 70)
-        attackButton.position = CGPoint(x: width / 2 - 90, y: -height / 2 + 120)
-        if joystickTouch == nil { resetJoystick() }
+        for (index, tool) in Tool.allCases.enumerated() {
+            toolIcons[tool]?.position = CGPoint(x: left + 4 + CGFloat(index) * 40, y: top - 46)
+        }
+        for (index, resource) in hudOrder.reversed().enumerated() {
+            let x = width / 2 - 100 - CGFloat(index) * 82
+            resourceIcons[resource]?.position = CGPoint(x: x, y: top)
+            resourceLabels[resource]?.position = CGPoint(x: x + 16, y: top)
+        }
     }
 
     private func showTitle() {
         let title = SKNode()
-        title.position = CGPoint(x: 0, y: size.height * 0.18)
+        title.position = CGPoint(x: 0, y: size.height * 0.2)
         title.zPosition = 20
         title.alpha = 0
         for (offset, color) in [(CGPoint(x: 3, y: -3), PixelArt.color(0x1A1C2C)), (CGPoint.zero, PixelArt.color(0xFFCD75))] {
@@ -275,7 +301,7 @@ final class GameScene: SKScene {
             title.addChild(label)
         }
         let hint = SKLabelNode(fontNamed: "Menlo-Bold")
-        hint.text = "drag left to move · tap right to strike"
+        hint.text = "drag anywhere to move · walk up to things to act"
         hint.fontSize = 13
         hint.fontColor = UIColor.white.withAlphaComponent(0.85)
         hint.position = CGPoint(x: 0, y: -30)
@@ -284,10 +310,24 @@ final class GameScene: SKScene {
         title.run(.sequence([
             .wait(forDuration: 0.3),
             .group([.fadeIn(withDuration: 0.8), .moveBy(x: 0, y: 10, duration: 0.8)]),
-            .wait(forDuration: 2.5),
+            .wait(forDuration: 3),
             .fadeOut(withDuration: 0.8),
             .removeFromParent()
         ]))
+    }
+
+    private func showToast(_ text: String) {
+        let label = SKLabelNode(fontNamed: "Menlo-Bold")
+        label.text = text
+        label.fontSize = 28
+        label.fontColor = PixelArt.color(0xFFCD75)
+        label.position = CGPoint(x: 0, y: size.height * 0.15)
+        label.zPosition = 20
+        label.setScale(0.3)
+        hud.addChild(label)
+        let pop = SKAction.scale(to: 1, duration: 0.25)
+        pop.timingMode = .easeOut
+        label.run(.sequence([pop, .wait(forDuration: 1.4), .fadeOut(withDuration: 0.5), .removeFromParent()]))
     }
 
     // MARK: - Game loop
@@ -297,7 +337,9 @@ final class GameScene: SKScene {
         lastUpdate = currentTime
         updateHero(dt)
         updateSlimes(dt)
-        collectGems()
+        autoAct(dt)
+        collectPickups(dt)
+        feedPads(dt)
         updateCamera(dt)
 
         spawnTimer += dt
@@ -311,23 +353,22 @@ final class GameScene: SKScene {
 
     private func updateHero(_ dt: CGFloat) {
         invulnerableTime = max(0, invulnerableTime - dt)
-        let speed: CGFloat = isAttacking ? 20 : 64
+        let speed: CGFloat = isSwinging ? 30 : 64
         move(hero, by: CGVector(dx: moveInput.dx * speed * dt, dy: moveInput.dy * speed * dt))
 
         let isMoving = hypot(moveInput.dx, moveInput.dy) > 0.1
-        if isMoving && !isAttacking {
-            if abs(moveInput.dx) > abs(moveInput.dy) {
-                facing = moveInput.dx > 0 ? .right : .left
-            } else {
-                facing = moveInput.dy > 0 ? .up : .down
-            }
-        }
+        if isMoving && !isSwinging { facing = Self.facingToward(moveInput) }
         walkTime = isMoving ? walkTime + dt : 0
         let cycle = [1, 0, 2, 0][Int(walkTime * 9) % 4]
         heroBody.texture = Sprites.hero(facing, step: isMoving ? cycle : 0)
         heroBody.xScale = facing == .left ? -1 : 1
         heroBody.position.y = isMoving && cycle != 0 ? 1 : 0
         hero.zPosition = depth(hero.position.y)
+    }
+
+    private static func facingToward(_ vector: CGVector) -> Facing {
+        if abs(vector.dx) > abs(vector.dy) { return vector.dx > 0 ? .right : .left }
+        return vector.dy > 0 ? .up : .down
     }
 
     private func updateSlimes(_ dt: CGFloat) {
@@ -391,13 +432,139 @@ final class GameScene: SKScene {
         }, withKey: "knockback")
     }
 
+    // MARK: - Automatic actions
+
+    /// Fights the closest slime in reach, otherwise chops or mines the closest tree or rock.
+    private func autoAct(_ dt: CGFloat) {
+        actionCooldown = max(0, actionCooldown - dt)
+        guard !isSwinging, actionCooldown == 0 else { return }
+
+        let slime = slimes
+            .filter { distance($0.node.position, hero.position) < 22 }
+            .min { distance($0.node.position, hero.position) < distance($1.node.position, hero.position) }
+        if let slime = slime {
+            let tool = TargetKind.slime.bestTool(from: tools)
+            swing(tool, toward: slime.node.position)
+            let reach = strikePoint()
+            for target in slimes where distance(target.node.position, reach) < 19 {
+                damage(target, power: TargetKind.slime.power(of: tool))
+            }
+            return
+        }
+
+        let feet = CGPoint(x: hero.position.x, y: hero.position.y + 3)
+        let resource = harvestables
+            .filter { !$0.isDepleted && distance($0.center, feet) < 19 }
+            .min { distance($0.center, feet) < distance($1.center, feet) }
+        if let resource = resource {
+            let tool = resource.kind.bestTool(from: tools)
+            swing(tool, toward: resource.center)
+            hit(resource, power: resource.kind.power(of: tool))
+        }
+    }
+
+    private func strikePoint() -> CGPoint {
+        let vector = facing.vector
+        return CGPoint(x: hero.position.x + vector.dx * 13, y: hero.position.y + vector.dy * 13)
+    }
+
+    private func swing(_ tool: Tool?, toward target: CGPoint) {
+        isSwinging = true
+        actionCooldown = tool == nil ? 0.5 : 0.38
+        facing = Self.facingToward(direction(from: hero.position, to: target))
+        haptics.impactOccurred(intensity: 0.4)
+        let angle = facing.angle
+
+        heroBody.run(.sequence([.moveBy(x: facing.vector.dx * 2, y: facing.vector.dy * 2, duration: 0.06), .moveTo(x: 0, duration: 0.1)]))
+        if let tool = tool {
+            heldTool.texture = tool.texture
+            heldTool.size = tool.texture.size()
+            heldTool.anchorPoint = tool.grip
+            heldTool.isHidden = false
+            heldTool.zPosition = facing == .up ? -0.5 : 0.5
+            heldTool.zRotation = angle - .pi / 2 + 1.2
+            heldTool.run(.sequence([.rotate(byAngle: -2.4, duration: 0.14), .wait(forDuration: 0.05), .hide()])) { [weak self] in
+                self?.isSwinging = false
+            }
+        } else {
+            run(.wait(forDuration: 0.18)) { [weak self] in self?.isSwinging = false }
+        }
+
+        let reach = strikePoint()
+        let slash = SKSpriteNode(texture: Sprites.slash)
+        slash.position = CGPoint(x: reach.x, y: reach.y + 6)
+        slash.zRotation = angle
+        slash.zPosition = 30
+        slash.setScale(tool == nil ? 0.4 : 0.6)
+        slash.blendMode = .add
+        world.addChild(slash)
+        slash.run(.sequence([
+            .group([.scale(by: 1.8, duration: 0.16), .fadeOut(withDuration: 0.2)]),
+            .removeFromParent()
+        ]))
+    }
+
+    // MARK: - Trees and rocks
+
+    private func hit(_ item: Harvestable, power: Int) {
+        item.health -= power
+        let wobble = SKAction.sequence([
+            .moveBy(x: 1.5, y: 0, duration: 0.04), .moveBy(x: -3, y: 0, duration: 0.08), .moveBy(x: 1.5, y: 0, duration: 0.04)
+        ])
+        item.node.run(wobble)
+        let isTree = item.kind == .tree
+        burst(at: CGPoint(x: item.center.x, y: item.center.y + (isTree ? 12 : 4)),
+              colors: isTree ? [0x8EDB6A, 0x2A8A47] : [0xFFFFFF, 0x6E7A9A], count: 10, speed: 45)
+        guard item.health <= 0 else { return }
+
+        item.isDepleted = true
+        map.setTile(.grass, x: item.tileX, y: item.tileY)
+        item.node.run(.group([.fadeOut(withDuration: 0.2), .scaleY(to: 0.3, duration: 0.2)]))
+        item.shadow.run(.fadeOut(withDuration: 0.2))
+        if isTree {
+            item.stump.alpha = 1
+            item.stump.isHidden = false
+        }
+        burst(at: CGPoint(x: item.center.x, y: item.center.y + 8),
+              colors: isTree ? [0xFFCD75, 0x2A8A47, 0x0F3D2E] : [0xD0DAE8, 0x4A5272], count: 26, speed: 70)
+        for _ in 0..<2 { dropPickup(item.drop, at: item.center) }
+        if Int.random(in: 0..<5) == 0 { dropPickup(.gem, at: item.center) }
+        shake(0.12)
+        scheduleRegrow(item, after: 25)
+    }
+
+    private func scheduleRegrow(_ item: Harvestable, after delay: TimeInterval) {
+        run(.wait(forDuration: delay)) { [weak self, weak item] in
+            guard let self = self, let item = item else { return }
+            let isOccupied = self.distance(self.hero.position, item.center) < 18
+                || self.slimes.contains { self.distance($0.node.position, item.center) < 16 }
+            if isOccupied {
+                self.scheduleRegrow(item, after: 3)
+                return
+            }
+            item.isDepleted = false
+            item.health = item.maxHealth
+            self.map.setTile(item.tile, x: item.tileX, y: item.tileY)
+            item.stump.isHidden = true
+            item.node.removeAllActions()
+            item.node.alpha = 1
+            item.node.setScale(0.2)
+            let grow = SKAction.scale(to: 1, duration: 0.45)
+            grow.timingMode = .easeOut
+            item.node.run(grow)
+            item.shadow.run(.fadeIn(withDuration: 0.45))
+            self.burst(at: item.center, colors: [0xFFFFFF, 0x8EDB6A], count: 12, speed: 30)
+        }
+    }
+
     // MARK: - Slimes
 
     private func spawnSlime(animated: Bool) {
         for _ in 0..<40 {
             let x = Int.random(in: 2..<map.width - 2), y = Int.random(in: 2..<map.height - 2)
             let point = map.center(x: x, y: y)
-            guard map.tile(x: x, y: y) == .grass, distance(point, hero.position) > 110 else { continue }
+            guard map.tile(x: x, y: y) == .grass, !map.isBlocked(point, radius: 5),
+                  distance(point, hero.position) > 110 else { continue }
             let slime = Slime(position: point)
             world.addChild(slime.node)
             slimes.append(slime)
@@ -412,8 +579,7 @@ final class GameScene: SKScene {
 
     private func hop(_ slime: Slime) {
         let origin = slime.node.position
-        let toHero = distance(origin, hero.position)
-        let isChasing = toHero < 90
+        let isChasing = distance(origin, hero.position) < 90
         let heading: CGVector
         if isChasing {
             heading = direction(from: origin, to: hero.position)
@@ -442,70 +608,35 @@ final class GameScene: SKScene {
         slime.body.run(.sequence([squash, .group([stretch, .sequence([rise, fall])]), land]))
         slime.node.run(.sequence([.wait(forDuration: 0.12), .move(to: target, duration: 0.36)])) { [weak slime] in
             slime?.isHopping = false
-            slime?.hopTimer = isChasing ? CGFloat.random(in: 0.2...0.5) : CGFloat.random(in: 0.6...1.6)
+            slime?.hopTimer = isChasing ? CGFloat.random(in: 0.25...0.6) : CGFloat.random(in: 0.6...1.6)
         }
     }
 
-    private func damage(_ slime: Slime, from source: CGPoint) {
+    private func damage(_ slime: Slime, power: Int) {
         slime.resetPose()
-        slime.health -= 1
-        slime.hopTimer = 0.7
-        slime.body.run(.sequence([
-            .setTexture(Sprites.slimeFlash),
-            .wait(forDuration: 0.09),
-            .setTexture(Sprites.slime)
-        ]))
-        knockBack(slime.node, direction: direction(from: source, to: slime.node.position), distance: 16)
+        slime.health -= power
+        slime.hopTimer = 0.8
+        slime.body.run(.sequence([.setTexture(Sprites.slimeFlash), .wait(forDuration: 0.09), .setTexture(Sprites.slime)]))
+        knockBack(slime.node, direction: direction(from: hero.position, to: slime.node.position), distance: 16)
         burst(at: CGPoint(x: slime.node.position.x, y: slime.node.position.y + 5), colors: [0xFFFFFF, 0xFFCD75], count: 8, speed: 50)
 
         guard slime.health <= 0 else { return }
         slimes.removeAll { $0 === slime }
-        let position = slime.node.position
         slime.node.run(.sequence([
-            .wait(forDuration: 0.1),
+            .wait(forDuration: 0.16),
             .group([.scaleX(to: 1.6, duration: 0.12), .scaleY(to: 0.2, duration: 0.12), .fadeOut(withDuration: 0.12)]),
             .removeFromParent()
         ]))
-        run(.wait(forDuration: 0.1)) { [weak self] in
-            self?.burst(at: CGPoint(x: position.x, y: position.y + 4), colors: [0xA14FD1, 0xFFFFFF, 0x5E2A8A], count: 36, speed: 70)
-            self?.dropGem(at: position)
+        run(.wait(forDuration: 0.16)) { [weak self, weak slime] in
+            guard let self = self, let position = slime?.node.position else { return }
+            self.burst(at: CGPoint(x: position.x, y: position.y + 4), colors: [0xA14FD1, 0xFFFFFF, 0x5E2A8A], count: 36, speed: 70)
+            self.dropPickup(.gem, at: position)
+            for _ in 0..<Int.random(in: 1...2) { self.dropPickup(.gel, at: position) }
         }
         shake(0.18)
     }
 
-    // MARK: - Hero actions
-
-    private func attack() {
-        guard !isAttacking else { return }
-        isAttacking = true
-        haptics.impactOccurred(intensity: 0.5)
-        let angle = facing.angle
-        let vector = facing.vector
-
-        sword.isHidden = false
-        sword.zPosition = facing == .up ? -0.5 : 0.5
-        sword.zRotation = angle - .pi / 2 + 1.2
-        sword.run(.sequence([.rotate(byAngle: -2.4, duration: 0.14), .wait(forDuration: 0.05), .hide()])) { [weak self] in
-            self?.isAttacking = false
-        }
-
-        let reach = CGPoint(x: hero.position.x + vector.dx * 13, y: hero.position.y + 6 + vector.dy * 13)
-        let slash = SKSpriteNode(texture: Sprites.slash)
-        slash.position = reach
-        slash.zRotation = angle
-        slash.zPosition = 30
-        slash.setScale(0.6)
-        slash.blendMode = .add
-        world.addChild(slash)
-        slash.run(.sequence([
-            .group([.scale(to: 1.15, duration: 0.16), .fadeOut(withDuration: 0.2)]),
-            .removeFromParent()
-        ]))
-
-        for slime in slimes where distance(slime.node.position, CGPoint(x: reach.x, y: reach.y - 6)) < 17 {
-            damage(slime, from: hero.position)
-        }
-    }
+    // MARK: - Hero health
 
     private func hurtHero(from source: CGPoint) {
         health -= 1
@@ -535,22 +666,27 @@ final class GameScene: SKScene {
         }
     }
 
-    // MARK: - Gems
+    // MARK: - Pickups
 
-    private func dropGem(at point: CGPoint) {
-        let gem = SKNode()
-        gem.position = point
-        gem.zPosition = depth(point.y)
+    private func dropPickup(_ resource: Resource, at point: CGPoint) {
+        let pickup = Pickup(resource: resource)
+        pickup.node.position = point
+        pickup.node.zPosition = depth(point.y)
         let shadow = SKSpriteNode(texture: Sprites.shadow)
         shadow.alpha = 0.25
         shadow.setScale(0.6)
-        gem.addChild(shadow)
-        let sprite = SKSpriteNode(texture: Sprites.gem)
+        pickup.node.addChild(shadow)
+        let sprite = SKSpriteNode(texture: resource.texture)
         sprite.anchorPoint = CGPoint(x: 0.5, y: 0)
-        gem.addChild(sprite)
-        world.addChild(gem)
-        gems.append(gem)
+        pickup.node.addChild(sprite)
+        world.addChild(pickup.node)
+        pickups.append(pickup)
 
+        // Pop out in a little arc, then bob in place until collected.
+        let angle = CGFloat.random(in: 0...(.pi * 2))
+        let scatter = SKAction.moveBy(x: cos(angle) * 12, y: sin(angle) * 8, duration: 0.4)
+        scatter.timingMode = .easeOut
+        pickup.node.run(scatter)
         let popUp = SKAction.moveBy(x: 0, y: 14, duration: 0.2)
         popUp.timingMode = .easeOut
         let popDown = SKAction.moveBy(x: 0, y: -14, duration: 0.2)
@@ -559,28 +695,99 @@ final class GameScene: SKScene {
         bob.timingMode = .easeInEaseOut
         sprite.run(.sequence([popUp, popDown, .repeatForever(bob)]))
 
-        let glint = SKSpriteNode(texture: Sprites.spark)
-        glint.position = CGPoint(x: 2, y: 6)
-        glint.blendMode = .add
-        glint.alpha = 0
-        sprite.addChild(glint)
-        glint.run(.repeatForever(.sequence([
-            .wait(forDuration: 0.9),
-            .group([.fadeIn(withDuration: 0.1), .scale(to: 1.5, duration: 0.1)]),
-            .group([.fadeOut(withDuration: 0.25), .scale(to: 1, duration: 0.25)])
-        ])))
+        if resource == .gem {
+            let glint = SKSpriteNode(texture: Sprites.spark)
+            glint.position = CGPoint(x: 2, y: 6)
+            glint.blendMode = .add
+            glint.alpha = 0
+            sprite.addChild(glint)
+            glint.run(.repeatForever(.sequence([
+                .wait(forDuration: 0.9),
+                .group([.fadeIn(withDuration: 0.1), .scale(to: 1.5, duration: 0.1)]),
+                .group([.fadeOut(withDuration: 0.25), .scale(to: 1, duration: 0.25)])
+            ])))
+        }
     }
 
-    private func collectGems() {
-        for gem in gems where distance(gem.position, hero.position) < 12 {
-            gems.removeAll { $0 === gem }
-            gemCount += 1
-            gemLabel.text = "\(gemCount)"
-            gemIcon.run(.sequence([.scale(to: 5.5, duration: 0.08), .scale(to: 4, duration: 0.15)]))
-            burst(at: CGPoint(x: gem.position.x, y: gem.position.y + 5), colors: [0x73EFF7, 0xFFFFFF], count: 16, speed: 45)
-            gem.removeFromParent()
-            haptics.impactOccurred(intensity: 0.3)
+    private func collectPickups(_ dt: CGFloat) {
+        for pickup in pickups {
+            pickup.age += dt
+            let gap = distance(pickup.node.position, hero.position)
+            guard pickup.age > 0.5, gap < 56 else { continue }
+            // Nearby pickups are pulled toward the hero like a magnet.
+            let pull = direction(from: pickup.node.position, to: hero.position)
+            let speed = 170 - gap * 2
+            pickup.node.position = CGPoint(x: pickup.node.position.x + pull.dx * speed * dt, y: pickup.node.position.y + pull.dy * speed * dt)
+            guard gap < 9 else { continue }
+            pickups.removeAll { $0 === pickup }
+            addToInventory(pickup.resource, amount: 1)
+            burst(at: CGPoint(x: pickup.node.position.x, y: pickup.node.position.y + 5), colors: pickup.resource.burstColors, count: 12, speed: 40)
+            pickup.node.removeFromParent()
+            haptics.impactOccurred(intensity: 0.25)
         }
+    }
+
+    private func addToInventory(_ resource: Resource, amount: Int) {
+        inventory[resource, default: 0] += amount
+        resourceLabels[resource]?.text = "\(inventory[resource, default: 0])"
+        if amount > 0 {
+            resourceIcons[resource]?.run(.sequence([.scale(to: 4.8, duration: 0.08), .scale(to: 3.5, duration: 0.15)]))
+        }
+    }
+
+    // MARK: - Crafting
+
+    /// Standing on a crafting table pours the needed resources into it, one by one.
+    private func feedPads(_ dt: CGFloat) {
+        payTimer += dt
+        guard payTimer > 0.12 else { return }
+        payTimer = 0
+        for pad in pads where !pad.isDone && distance(pad.node.position, hero.position) < 14 {
+            guard let entry = pad.tool.recipe.first(where: { entry in
+                pad.remaining[entry.0, default: 0] > 0 && inventory[entry.0, default: 0] > 0
+            }) else { continue }
+            let resource = entry.0
+            addToInventory(resource, amount: -1)
+            pad.remaining[resource, default: 0] -= 1
+            pad.labels[resource]?.text = "\(pad.remaining[resource, default: 0])"
+            if pad.remaining[resource, default: 0] == 0 { pad.labels[resource]?.fontColor = PixelArt.color(0x8EDB6A) }
+
+            let token = SKSpriteNode(texture: resource.texture)
+            token.position = CGPoint(x: hero.position.x, y: hero.position.y + 10)
+            token.zPosition = 60
+            world.addChild(token)
+            let fly = SKAction.move(to: CGPoint(x: pad.node.position.x, y: pad.node.position.y + 4), duration: 0.22)
+            fly.timingMode = .easeIn
+            token.run(.sequence([fly, .removeFromParent()]))
+            haptics.impactOccurred(intensity: 0.2)
+
+            if pad.isPaid { craft(pad) }
+        }
+    }
+
+    private func craft(_ pad: CraftingPad) {
+        pad.isDone = true
+        tools.insert(pad.tool)
+        toolIcons[pad.tool]?.isHidden = false
+        toolIcons[pad.tool]?.run(.sequence([.scale(to: 5, duration: 0.12), .scale(to: 3, duration: 0.2)]))
+        showToast(pad.tool.title)
+        flash(color: PixelArt.color(0xFFE8A0), alpha: 0.6)
+        shake(0.2)
+        UIImpactFeedbackGenerator(style: .heavy).impactOccurred()
+        burst(at: pad.node.position, colors: [0xFFFFFF, 0xFFCD75, 0x73EFF7], count: 50, speed: 90)
+
+        pad.costRow.run(.fadeOut(withDuration: 0.2))
+        pad.ghost.removeAllActions()
+        pad.ghost.alpha = 1
+        let rise = SKAction.group([.moveBy(x: 0, y: 14, duration: 0.35), .scale(to: 1.6, duration: 0.35), .rotate(byAngle: .pi * 2, duration: 0.35)])
+        let toHero = SKAction.customAction(withDuration: 0.3) { [weak self] node, elapsed in
+            guard let self = self, let parent = node.parent else { return }
+            let target = parent.convert(self.hero.position, from: self.world)
+            let t = elapsed / 0.3
+            node.position = CGPoint(x: node.position.x + (target.x - node.position.x) * t, y: node.position.y + (target.y - node.position.y) * t)
+        }
+        pad.ghost.run(.sequence([rise, toHero, .removeFromParent()]))
+        pad.node.run(.sequence([.wait(forDuration: 0.8), .fadeAlpha(to: 0.4, duration: 0.4)]))
     }
 
     // MARK: - Effects
@@ -619,31 +826,18 @@ final class GameScene: SKScene {
 
     // MARK: - Touch controls
 
-    private func resetJoystick() {
-        let restingPoint = CGPoint(x: -size.width / 2 + 100, y: -size.height / 2 + 120)
-        joystickBase.position = restingPoint
-        joystickKnob.position = restingPoint
-        joystickBase.alpha = 0.5
-        joystickKnob.alpha = 0.5
-        moveInput = .zero
-    }
-
     override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent?) {
-        for touch in touches {
-            let point = touch.location(in: cameraNode)
-            if point.x < 0 {
-                guard joystickTouch == nil else { continue }
-                joystickTouch = touch
-                joystickOrigin = point
-                joystickBase.position = point
-                joystickKnob.position = point
-                joystickBase.alpha = 1
-                joystickKnob.alpha = 1
-            } else {
-                attackButton.run(.sequence([.scale(to: 0.85, duration: 0.05), .scale(to: 1, duration: 0.1)]))
-                attack()
-            }
-        }
+        // A floating joystick appears wherever the finger lands; there are no buttons.
+        guard joystickTouch == nil, let touch = touches.first else { return }
+        let point = touch.location(in: cameraNode)
+        joystickTouch = touch
+        joystickOrigin = point
+        joystickBase.position = point
+        joystickKnob.position = point
+        joystickBase.removeAllActions()
+        joystickKnob.removeAllActions()
+        joystickBase.alpha = 0.6
+        joystickKnob.alpha = 0.6
     }
 
     override func touchesMoved(_ touches: Set<UITouch>, with event: UIEvent?) {
@@ -662,7 +856,9 @@ final class GameScene: SKScene {
     override func touchesEnded(_ touches: Set<UITouch>, with event: UIEvent?) {
         guard let joystickTouch = joystickTouch, touches.contains(joystickTouch) else { return }
         self.joystickTouch = nil
-        resetJoystick()
+        moveInput = .zero
+        joystickBase.run(.fadeOut(withDuration: 0.15))
+        joystickKnob.run(.fadeOut(withDuration: 0.15))
     }
 
     override func touchesCancelled(_ touches: Set<UITouch>, with event: UIEvent?) {

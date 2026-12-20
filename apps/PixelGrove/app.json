@@ -2,10 +2,18 @@
   "name": "PixelGrove",
   "displayName": "Pixel Grove",
   "bundleId": "com.codigoneo.pixelgrove",
-  "version": "1.0",
+  "version": "1.1",
   "minimumOS": "14.0",
   "infoPlist": {
     "UIStatusBarHidden": true,
-    "UIRequiresFullScreen": true
+    "UIRequiresFullScreen": true,
+    "UISupportedInterfaceOrientations": [
+      "UIInterfaceOrientationLandscapeRight",
+      "UIInterfaceOrientationLandscapeLeft"
+    ],
+    "UISupportedInterfaceOrientations~ipad": [
+      "UIInterfaceOrientationLandscapeRight",
+      "UIInterfaceOrientationLandscapeLeft"
+    ]
   }
 }

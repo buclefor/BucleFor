@@ -240,6 +240,71 @@ enum Sprites {
         "...KKKKKKKKK...."
     ]
 
+    static let trees: [SKTexture] = [
+        ProceduralArt.tree(tones: ProceduralArt.leafTones[0], seed: 1),
+        ProceduralArt.tree(tones: ProceduralArt.leafTones[1], seed: 2),
+        ProceduralArt.tree(tones: ProceduralArt.leafTones[0], seed: 3),
+        ProceduralArt.tree(tones: ProceduralArt.leafTones[2], seed: 4)
+    ]
+    static let rocks: [SKTexture] = [ProceduralArt.rock(seed: 1), ProceduralArt.rock(seed: 2)]
+    static let stump = PixelArt.texture([
+        "..KKKK..",
+        ".KYTTYK.",
+        ".KTYYTK.",
+        "KKKKKKKK"
+    ])
+
+    static let axe = PixelArt.texture([
+        ".KKKKKKK",
+        "KGWGGKTK",
+        "KGGGGKTK",
+        "KgGGGKTK",
+        ".KKKKKTK",
+        ".....KTK",
+        ".....KTK",
+        ".....KTK",
+        ".....KTK",
+        ".....KNK",
+        ".....KKK"
+    ])
+
+    static let wood = PixelArt.texture([
+        "..KKKKK.",
+        ".KTTTTTK",
+        "KYTNTTTK",
+        "KTYTTTTK",
+        ".KTTTTTK",
+        "..KKKKK."
+    ])
+
+    static let stone = PixelArt.texture([
+        ".KKKK.",
+        "KGWGGK",
+        "KGGGgK",
+        "KgGggK",
+        ".KKKK."
+    ])
+
+    static let gel = PixelArt.texture([
+        "..KK..",
+        ".KMMK.",
+        "KMWMMK",
+        "KMMMmK",
+        ".KmmK."
+    ])
+
+    static let pad = PixelArt.texture([
+        "...KKKKKKKKKK...",
+        "..KGGGGGGGGGGK..",
+        ".KGgggggggggGGK.",
+        "KGgYYYYYYYYYYgGK",
+        "KGgYccccccccYgGK",
+        "KGgYccccccccYgGK",
+        ".KGYYYYYYYYYYGK.",
+        "..KGGGGGGGGGGK..",
+        "...KKKKKKKKKK..."
+    ])
+
     static let gem = PixelArt.texture([
         "..KKK..",
         ".KCWCK.",
@@ -265,7 +330,9 @@ enum Sprites {
     static let flowers = [
         PixelArt.texture([".W.", "WYW", ".W.", ".L.", ".L."]),
         PixelArt.texture([".P.", "PYP", ".P.", ".L.", "LL."]),
-        PixelArt.texture(["Y.Y", ".Y.", ".L.", "LL."])
+        PixelArt.texture(["Y.Y", ".Y.", ".L.", "LL."]),
+        PixelArt.texture([".L...L.", ".LL.LL.", "LDLLDLL", "DDLDDLD"]),
+        PixelArt.texture(["..L..", "L.L.L", "LDLDL", "DDDDD"])
     ]
 
     static let shadow = PixelArt.texture([".KKKKKKKK.", "KKKKKKKKKK", ".KKKKKKKK."])
