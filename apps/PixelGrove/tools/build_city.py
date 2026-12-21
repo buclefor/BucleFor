@@ -500,7 +500,7 @@ grid = cells(blocked, 0.3).astype(np.uint8) | (cells(street & ~blocked, 0.6).ast
 with open(OUT / "city_collision.bin", "wb") as handle:
     handle.write(np.array([cols, rows], dtype="<u2").tobytes())
     handle.write(grid.tobytes())
-spawn = [float(pcx), float(H - (pcy + 150))]
+spawn = [float(pcx), float(H - (pcy + 260))]
 (OUT / "city_info.json").write_text(json.dumps({"width": W, "height": H, "chunk": CHUNK, "cell": CELL, "spawn": spawn}))
 Image.fromarray(np.clip(image, 0, 255).astype(np.uint8)).resize((W // 4, H // 4), Image.BOX).save(Path("/tmp") / "city_overview.png")
 print("city done")
