@@ -18,7 +18,7 @@ enum Station: Equatable {
 }
 
 enum Panel: Equatable {
-    case inventory, shop, forge
+    case inventory, shop, forge, map
 }
 
 /// Everything the SwiftUI interface shows, shared with the SpriteKit scene.
@@ -34,6 +34,10 @@ final class GameState: ObservableObject {
     @Published var station: Station?
     @Published var panel: Panel?
     @Published var isDown = false
+    @Published var mapImage: UIImage?
+    @Published var unlockedTiles: Set<Int> = [0]
+    @Published var heroPosition = CGPoint.zero
+    @Published var currentTile: Int? = 0
 
     /// Set by the scene; called when the player taps Unlock.
     var onUnlock: ((Int) -> Void)?

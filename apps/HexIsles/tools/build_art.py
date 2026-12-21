@@ -96,17 +96,28 @@ def sheet(frames):
 # MARK: - World terrain
 
 # Geometry shared with the game (see World.swift).
-RADIUS = 280                      # circumradius of one hexagonal land tile
+RADIUS = 200                      # circumradius of one hexagonal land tile
 SPACING = math.sqrt(3) * RADIUS   # tiles touch edge to edge, no water between them
-CLIFF = 16                        # height of the cliff face along open coasts
-MAP_W, MAP_H = 1560, 1500         # the whole archipelago; world (0, 0) is the image centre
+CLIFF = 14                        # height of the cliff face along open coasts
+MAP_W, MAP_H = 1120, 1080         # the whole archipelago; world (0, 0) is the image centre
+
+# Water that stays water inside the tiles: ponds, lakes and bays (world x, y, radius).
+STATIC_WATER = [
+    (-112, -92, 20),
+    (384, 44, 38),
+    (296, 356, 72),
+    (-206, 322, 32), (-128, 368, 17),
+    (-478, -20, 72),
+    (-150, -322, 42),
+    (268, -388, 72),
+]
 BIOME_CELL = 4                    # resolution of the exported biome map
 
 # 0 = meadow, 1 = blossom, 2 = desert. The home tile is 0, then six around it counter-clockwise from east.
 TILE_BIOME = [0, 0, 1, 1, 2, 2, 0]
 BIOMES = [
     dict(top=(124, 214, 96), cliff=(196, 130, 86), tuft=(92, 176, 80), deco=[(255, 255, 255), (255, 214, 92), (255, 150, 186)]),
-    dict(top=(250, 186, 214), cliff=(190, 118, 150), tuft=(226, 150, 186), deco=[(255, 255, 255), (255, 120, 170), (210, 120, 220)]),
+    dict(top=(228, 176, 192), cliff=(170, 112, 128), tuft=(204, 146, 166), deco=[(255, 250, 250), (246, 120, 160), (190, 120, 200)]),
     dict(top=(248, 214, 132), cliff=(222, 150, 90), tuft=(226, 186, 106), deco=[(232, 170, 96), (255, 238, 180), (200, 150, 100)]),
 ]
 
@@ -135,8 +146,16 @@ def disk(r):
     return x * x + y * y <= r * r + 0.5
 
 
+WARP = 40          # how far biome borders wander from the tile edges, in pixels
+BLEND = 80         # width of the patchy band where two biomes meet
+
+
 def paint_world():
-    """Paint the whole land once so neighbouring tiles always line up seamlessly."""
+    """Paint every biome over the whole map, plus the data that blends them.
+
+    The game decides which biome shows at each pixel only from the tiles that are unlocked
+    (see LandRenderer.swift), so a biome border appears only once both of its tiles are bought.
+    """
     rng = np.random.default_rng(42)
     yy, xx = np.mgrid[0:MAP_H, 0:MAP_W]
     wx = xx + 0.5 - MAP_W / 2
@@ -147,99 +166,104 @@ def paint_world():
         cx, cy = tile_center(index)
         tile[inside_hex(wx - cx, wy - cy)] = index
 
-    # Biomes follow the tiles but with wobbly, organic borders.
-    warp_x = smooth_noise(tile.shape, 90, rng) * 55
-    warp_y = smooth_noise(tile.shape, 90, rng) * 55
-    px, py = wx + warp_x, wy + warp_y
-    distance = np.full((3, MAP_H, MAP_W), np.inf)
-    for index in range(7):
+    warp_x = np.clip(smooth_noise(tile.shape, 70, rng) * WARP, -127, 127)
+    warp_y = np.clip(smooth_noise(tile.shape, 70, rng) * WARP, -127, 127)
+    # Clumpy noise instead of a regular dither, so patches of one ground creep into the other.
+    clumps = ndimage.gaussian_filter(rng.random(tile.shape), 2.2)
+    clumps = (np.argsort(np.argsort(clumps.ravel())) / clumps.size).reshape(tile.shape)
+
+    patches = smooth_noise(tile.shape, 26, rng)
+    fine = smooth_noise(tile.shape, 10, rng)
+    land = tile >= 0
+    ys, xs = np.nonzero(land)
+    tufts = rng.choice(len(ys), size=len(ys) // 150, replace=False)
+    decos = rng.choice(len(ys), size=len(ys) // 500, replace=False)
+    deco_pick = rng.integers(0, 3, size=len(decos))
+    layers = []
+    for spec in BIOMES:
+        rgb = np.zeros((MAP_H, MAP_W, 3), np.uint8)
+        rgb[:] = spec["top"]
+        rgb[patches + fine * 0.35 > 0.85] = shade(spec["top"], 1.08)
+        rgb[patches + fine * 0.35 < -0.95] = shade(spec["top"], 0.93)
+        for i in tufts:
+            x, y = xs[i], ys[i]
+            for dx, dy in ((0, 0), (-1, -1), (1, -1)):
+                if 0 <= x + dx < MAP_W and 0 <= y + dy < MAP_H:
+                    rgb[y + dy, x + dx] = spec["tuft"]
+        for k, i in enumerate(decos):
+            x, y = xs[i], ys[i]
+            color = spec["deco"][deco_pick[k]]
+            rgb[y, x] = color
+            if x + 1 < MAP_W:
+                rgb[y, x + 1] = shade(color, 0.85)
+        layers.append(rgb)
+
+    # Ponds, lakes and bays with wobbly shores.
+    water = np.zeros(tile.shape, bool)
+    wobble = smooth_noise(tile.shape, 14, rng)
+    for x, y, r in STATIC_WATER:
+        water |= np.hypot(wx - x, wy - y) < r * (1 + 0.16 * wobble)
+    return dict(tile=tile, warp_x=warp_x, warp_y=warp_y, clumps=clumps, layers=layers, water=water, wx=wx, wy=wy)
+
+
+def compose(world, unlocked):
+    """Pick the ground of each pixel from the unlocked tiles only (mirrors LandRenderer.swift)."""
+    px, py = world["wx"] + np.round(world["warp_x"]), world["wy"] + np.round(world["warp_y"])
+    distance = np.full((3,) + px.shape, 1e9)
+    for index in unlocked:
         cx, cy = tile_center(index)
         b = TILE_BIOME[index]
         distance[b] = np.minimum(distance[b], np.hypot(px - cx, py - cy))
     order = np.argsort(distance, axis=0)
     first, second = order[0], order[1]
-    margin = np.take_along_axis(distance, order[1:2], 0)[0] - np.take_along_axis(distance, order[0:1], 0)[0]
-    # A dithered band where one biome melts into the next.
-    t = np.clip(margin / 110, 0, 1)
-    # Clumpy noise instead of a regular dither, so patches of one ground creep into the other.
-    clumps = ndimage.gaussian_filter(rng.random(tile.shape), 2.2)
-    clumps = (np.argsort(np.argsort(clumps.ravel())) / clumps.size).reshape(tile.shape)
+    d1 = np.take_along_axis(distance, order[0:1], 0)[0]
+    d2 = np.take_along_axis(distance, order[1:2], 0)[0]
+    t = np.clip((d2 - d1) / BLEND, 0, 1)
+    clumps = np.round(world["clumps"] * 255) / 255
     biome = np.where(clumps < 0.5 * (1 - t) ** 1.3, second, first)
-
-    rgb = np.zeros((MAP_H, MAP_W, 3), np.uint8)
-    patches = smooth_noise(tile.shape, 26, rng)
-    fine = smooth_noise(tile.shape, 10, rng)
-    for b, spec in enumerate(BIOMES):
-        here = biome == b
-        rgb[here] = spec["top"]
-        rgb[here & (patches + fine * 0.35 > 0.85)] = shade(spec["top"], 1.08)
-        rgb[here & (patches + fine * 0.35 < -0.95)] = shade(spec["top"], 0.93)
-
-    # A soft darker lip where one ground meets another gives the patches a little depth.
+    rgb = np.zeros(px.shape + (3,), np.uint8)
+    for b in range(3):
+        rgb[biome == b] = world["layers"][b][biome == b]
     lip = biome != np.roll(biome, -1, axis=0)
+    rgb[lip] = (rgb[lip] * 0.88).astype(np.uint8)
+    return biome, rgb
+
+
+def coast_preview(world, unlocked):
+    """Mirror of the game's LandRenderer: soft, rounded coasts around whichever tiles are unlocked."""
+    tile, water = world["tile"], world["water"]
+    biome, rgb = compose(world, unlocked)
+    union = np.isin(tile, list(unlocked)) & ~water
+    rng = np.random.default_rng(9)
+    radius = 20 + 8 * (smooth_noise(tile.shape, 20, rng) * 0.5 + 0.5).clip(0, 1)
+    inner = ndimage.distance_transform_edt(union)
+    core = inner > radius
+    land = ndimage.distance_transform_edt(~core) <= radius
+    out = np.zeros(tile.shape + (4,), np.uint8)
+    yy = np.arange(tile.shape[0])[:, None]
+    depth = np.zeros(tile.shape, np.int16)
+    run = np.full(tile.shape[1], CLIFF + 1, np.int16)
+    side = np.zeros(tile.shape, bool)
+    for y in range(tile.shape[0]):
+        run = np.where(land[y], 0, run + 1)
+        side[y] = (~land[y]) & (run <= CLIFF) & (y > 0)
+        depth[y] = run
+    solid = land | side
+    foam = (ndimage.distance_transform_edt(~solid) <= 6) & ~solid
+    out[foam] = (255, 255, 255, 110)
     for b, spec in enumerate(BIOMES):
-        rgb[lip & (biome == b)] = shade(spec["top"], 0.88)
-
-    land = tile >= 0
-    ys, xs = np.nonzero(land)
-    for i in rng.choice(len(ys), size=len(ys) // 150, replace=False):
-        x, y = xs[i], ys[i]
-        tone = BIOMES[biome[y, x]]["tuft"]
-        for dx, dy in ((0, 0), (-1, -1), (1, -1)):
-            if 0 <= x + dx < MAP_W and 0 <= y + dy < MAP_H:
-                rgb[y + dy, x + dx] = tone
-    for i in rng.choice(len(ys), size=len(ys) // 500, replace=False):
-        x, y = xs[i], ys[i]
-        deco = BIOMES[biome[y, x]]["deco"]
-        color = deco[rng.integers(len(deco))]
-        rgb[y, x] = color
-        if x + 1 < MAP_W:
-            rgb[y, x + 1] = shade(color, 0.85)
-    return tile, biome, rgb
-
-
-def tile_images(index, tile, biome, rgb):
-    """The land top of one tile, plus its cliff, outline and foam for whichever coasts stay open."""
-    cx, cy = tile_center(index)
-    ix, iy = MAP_W / 2 + cx, MAP_H / 2 - cy
-    half_w = int(math.ceil(RADIUS * math.sqrt(3) / 2)) + 10
-    x0, x1 = int(ix) - half_w, int(ix) + half_w
-    y0, y1 = int(iy) - RADIUS - 10, int(iy) + RADIUS + CLIFF + 12
-    own = tile[y0:y1, x0:x1] == index
-    colors = rgb[y0:y1, x0:x1]
-    biomes = biome[y0:y1, x0:x1]
-
-    top = np.zeros(own.shape + (4,), np.uint8)
-    top[own, :3] = colors[own]
-    top[own, 3] = 255
-
-    edge = np.zeros(own.shape + (4,), np.uint8)
-    side = np.zeros_like(own)
-    depth = np.zeros(own.shape, np.int16)
-    for dy in range(1, CLIFF + 1):
-        shifted = np.roll(own, dy, axis=0) & ~own & (depth == 0)
-        depth[shifted] = dy
-        side |= shifted
-    solid = own | side
-    foam = ndimage.binary_dilation(solid, structure=disk(6)) & ~solid
-    edge[foam] = (255, 255, 255, 110)
-    for b, spec in enumerate(BIOMES):
-        here = side & (biomes == b)
-        edge[here, :3] = spec["cliff"]
-        edge[here & (depth > CLIFF * 0.55), :3] = shade(spec["cliff"], 0.82)
-        edge[here & (depth <= 2), :3] = shade(spec["cliff"], 1.18)
-    edge[side, 3] = 255
-    rng = np.random.default_rng(index)
-    ys, xs = np.nonzero(side & (depth > 4) & (depth < CLIFF - 2))
-    for i in rng.choice(len(ys), size=len(ys) // 40, replace=False):
-        edge[ys[i], xs[i], :3] = shade(tuple(int(v) for v in edge[ys[i], xs[i], :3]), 0.7)
+        here = side & (biome == b)
+        out[here, :3] = spec["cliff"]
+        out[here & (depth > CLIFF * 0.55), :3] = shade(spec["cliff"], 0.82)
+        out[here & (depth <= 2), :3] = shade(spec["cliff"], 1.18)
+    out[side, 3] = 255
     ring = ndimage.binary_dilation(solid, structure=[[0, 1, 0], [1, 1, 1], [0, 1, 0]]) & ~solid
-    edge[ring] = (*OUTLINE, 255)
-    # The tile's own top is drawn separately, so leave it out of the edge image.
-    edge[own] = 0
-    # Top-left corner in world coordinates, so every tile lands on exact pixels.
-    corner = (x0 - MAP_W // 2, MAP_H // 2 - y0)
-    return Image.fromarray(top, "RGBA"), Image.fromarray(edge, "RGBA"), corner
+    out[ring] = (*OUTLINE, 255)
+    out[land, :3] = rgb[land]
+    out[land, 3] = 255
+    rim = land & ~np.roll(land, 2, axis=0)
+    out[rim, :3] = np.clip(out[rim, :3].astype(int) * 1.12 + 10, 0, 255).astype(np.uint8)
+    return Image.fromarray(out, "RGBA")
 
 
 def ghost_tile():
@@ -260,110 +284,226 @@ def ghost_tile():
 
 # MARK: - Characters
 
-# The hero of the earlier 16-bit demo: brown hair, red scarf, blue tunic, gold belt, brown boots.
-HAIR = (139, 74, 43)
-SKIN = (244, 194, 154)
-SCARF = (205, 70, 92)
-TUNIC = (64, 104, 214)
-BELT = (255, 205, 117)
-BOOT = (101, 62, 30)
-HERO_SIZE = 28
+FRAME = 40                 # character frames are 40x40 so tools fit in every direction
+FEET_Y = 35.5
+CHAR_OUTLINE = (34, 24, 38)
+
+ADVENTURER = dict(
+    skin=(236, 186, 148), hair=(110, 64, 40), hood=(52, 116, 98), tunic=(176, 78, 58),
+    pants=(84, 66, 58), boot=(110, 70, 42), belt=(62, 40, 30), buckle=(240, 196, 96),
+    sheath=(78, 50, 36), hilt=(220, 200, 150), eye=(36, 26, 30), cape=True, sheathed=True,
+)
+MERCHANT = dict(
+    skin=(232, 180, 140), hair=(214, 214, 224), hood=(126, 82, 170), tunic=(222, 176, 82),
+    pants=(90, 70, 80), boot=(96, 62, 44), belt=(110, 66, 40), buckle=(240, 230, 200),
+    sheath=None, hilt=None, eye=(36, 26, 30), cape=False, sheathed=False,
+)
+
+TOOL_METALS = [(170, 180, 198), (246, 196, 72), (110, 214, 246)]   # level 1 iron, 2 gold, 3 crystal
+WOOD = ((120, 78, 48), (166, 112, 70))
 
 
-HERO_LOOK = dict(hair=HAIR, skin=SKIN, scarf=SCARF, tunic=TUNIC, belt=BELT, boot=BOOT)
-MERCHANT_LOOK = dict(hair=(226, 226, 236), skin=(240, 190, 150), scarf=(255, 196, 70), tunic=(150, 92, 206), belt=(120, 70, 40), boot=(80, 52, 40))
+def thick_line(c, p0, p1, width, color):
+    """Paint a straight stroke of the given width between two points."""
+    dx, dy = p1[0] - p0[0], p1[1] - p0[1]
+    length = max(math.hypot(dx, dy), 0.001)
+    nx, ny = -dy / length * width / 2, dx / length * width / 2
+    return c.poly([(p0[0] + nx, p0[1] + ny), (p1[0] + nx, p1[1] + ny), (p1[0] - nx, p1[1] - ny), (p0[0] - nx, p0[1] - ny)], color)
 
 
-def hero_frame(direction, step=None, idle=0, look=HERO_LOOK):
-    """One frame of the hero facing direction*45 degrees (0 = towards the camera, 2 = right).
+def draw_tool(c, kind, level, grip, angle):
+    """A tool held at `grip`, pointing along `angle` (image radians, 0 = right, pi/2 = down)."""
+    # Things pointing toward or away from the camera look a little shorter.
+    ux, uy = math.cos(angle), math.sin(angle)
+    nx, ny = -uy, ux
+    uy *= 0.8
+    metal = TOOL_METALS[level]
+    light, dark = shade(metal, 1.35), shade(metal, 0.72)
 
-    The body is built from simple 3D parts so all eight directions stay consistent.
+    def at(along, across=0.0):
+        return (grip[0] + ux * along + nx * across, grip[1] + uy * along + ny * across)
+
+    if kind == "sword":
+        thick_line(c, at(-3), at(0), 2.2, (120, 76, 50))
+        c.ball(*at(-3.6), 1.2, 1.2, (230, 190, 90), highlight=False)
+        thick_line(c, at(0.5, -3.2), at(0.5, 3.2), 1.6, (210, 170, 80))
+        c.poly([at(1, -1.2), at(11.5, -0.9), at(14, 0), at(11.5, 0.9), at(1, 1.2)], metal)
+        thick_line(c, at(1.5, -0.4), at(12, -0.3), 0.9, light)
+        return
+    thick_line(c, at(-3), at(12), 1.9, WOOD[0])
+    thick_line(c, at(-3, -0.4), at(12, -0.4), 0.8, WOOD[1])
+    if kind == "pickaxe":
+        # A curved double-ended head.
+        c.poly([at(10.2, -6.5), at(12.6, -3.5), at(13.4, 0), at(12.6, 3.5), at(10.2, 6.5),
+                at(11.4, 3), at(11.8, 0), at(11.4, -3)], metal)
+        c.poly([at(12.2, -3.2), at(13.4, 0), at(12.2, 3.2), at(12.6, 0)], light)
+        c.poly([at(10.2, -6.5), at(11.0, -5.2), at(10.6, 5.2), at(10.2, 6.5), at(10.8, 0)], dark)
+        thick_line(c, at(10.6, -1.4), at(13.2, -1.4), 1.0, (120, 76, 50))
+    elif kind == "axe":
+        c.poly([at(8, 0.5), at(7, 5), at(10, 7.4), at(14, 6), at(13.6, 0.5)], metal)
+        c.poly([at(10, 7.4), at(14, 6), at(13.6, 3.5), at(11, 5)], light)
+        c.poly([at(8, 0.5), at(13.6, 0.5), at(13.6, -1.2), at(8, -1.2)], dark)
+
+
+def tool_icon(kind, level):
+    c = Canvas(20, 20)
+    draw_tool(c, kind, level, (6, 14), -math.pi / 4)
+    return c.outline(CHAR_OUTLINE)
+
+
+def person_frame(direction, look, step=None, idle=0, attack=None):
+    """One frame of a person facing direction*45 degrees (0 = towards the camera, 2 = right).
+
+    `attack` is (tool, level, phase) with phase 0 = wind-up, 1 = mid swing, 2 = strike. The swing
+    always ends pointing exactly where the hero faces, so a downward blow really goes down.
     """
     phi = direction * math.pi / 4
-    fx, fz = math.sin(phi), math.cos(phi)       # facing: screen right, towards viewer
-    px, pz = math.cos(phi), -math.sin(phi)      # the hero's own right-hand side
-    c = Canvas(HERO_SIZE, HERO_SIZE)
+    fx, fz = math.sin(phi), math.cos(phi)          # facing: screen right, towards the viewer
+    px, pz = math.cos(phi), -math.sin(phi)         # the person's own right-hand side
+    c = Canvas(FRAME, FRAME)
+    cx = FRAME / 2
     walking = step is not None
-    swing = [3, 0, -3, 0][step] if walking else 0
-    bob = ([0, -1, 0, -1][step] if walking else 0) + (1 if idle == 1 else 0) * 0
-    breathe = 1 if (not walking and idle == 1) else 0
-    cx = HERO_SIZE / 2
+    swing = [2.6, 0, -2.6, 0][step] if walking else 0
+    bob = ([0, -1, 0, -1][step] if walking else 0) + (0.5 if idle == 1 else 0)
+    lean = (0, 0)
+    if attack is not None and attack[2] == 2:
+        lean = (fx * 1.2, fz * 0.6)
+    bx, by = cx + lean[0], bob + lean[1]
+
+    # Screen direction of the facing (y grows downward, toward the viewer).
+    face_angle = math.atan2(fz * 0.75, fx)
+    tool_angle = None
+    grip = None
+    if attack is not None:
+        tool, level, phase = attack
+        sign = -1 if fx > 0.2 or (abs(fx) <= 0.2 and fz > 0) else 1
+        tool_angle = face_angle + sign * [2.5, 1.2, 0.0][phase]
+        reach = [2.5, 4.5, 6.5][phase]
+        grip = (bx + math.cos(face_angle) * reach * 0.8 + math.cos(tool_angle) * 1.5,
+                20 + by + math.sin(face_angle) * reach * 0.45 + math.sin(tool_angle) * 1.2 - [3, 1.5, 0][phase])
+        if abs(fx) < 0.3:
+            # Straight up or down: swing with the right hand so the tool is not hidden by the body.
+            grip = (grip[0] + px * 3.5, grip[1])
 
     parts = []
     for side in (-1, 1):
         s = swing * side
-        dx = side * 2.4 * px + s * fx
-        dz = side * 2.4 * pz + s * fz
-        lift = 1 if walking and s < 0 else 0
-        parts.append((dz - 0.5, "foot", cx + dx, 24.5 + dz * 0.4 - lift))
-        ax = side * 4.9 * px - s * fx * 0.5
-        az = side * 4.9 * pz - s * fz * 0.5
-        parts.append((az, "arm", cx + ax, 20 + bob + az * 0.25))
-    parts.append((0, "torso", cx, 19 + bob))
-    if fz < 0.75:
-        parts.append((-3, "tail", cx - fx * 3.6, 18 + bob))
+        hip = (bx + side * 2.2 * px, 27 + by)
+        foot = (cx + side * 2.3 * px + s * fx, FEET_Y - 1.5 + (side * 2.3 * pz + s * fz) * 0.45 - (1 if walking and s < 0 else 0))
+        depth = side * 2.3 * pz + s * fz
+        parts.append((depth - 0.4, "leg", hip, foot))
+        shoulder = (bx + side * 5.0 * px, 19.5 + by + side * pz * 0.6)
+        if grip is not None:
+            hand = grip
+        else:
+            hand = (shoulder[0] - s * fx * 0.6 + side * px * 0.4, shoulder[1] + 6 - abs(s) * 0.3)
+        parts.append((side * 5.0 * pz + (2 if grip is not None and fz > -0.3 else 0), "arm", shoulder, hand))
+    parts.append((0, "torso", (bx, 23 + by), None))
+    if look["cape"]:
+        parts.append((-fz * 3.5, "cape", (bx, 18.5 + by), None))
+    if look["sheath"]:
+        hip = (bx - 4.4 * px, 26.5 + by)
+        parts.append((-4.4 * pz - 0.2, "sheath", hip, None))
+    tool_behind = attack is not None and math.sin(tool_angle) < -0.2 and fz < 0.2
+    if attack is not None:
+        parts.append((-9 if tool_behind else 9, "tool", grip, None))
     parts.sort(key=lambda p: p[0])
 
-    for _, kind, x, y in parts:
-        if kind == "foot":
-            c.ball(x, y, 2.3, 1.7, look["boot"], highlight=False)
+    for _, kind, a, b in parts:
+        if kind == "leg":
+            thick_line(c, a, (b[0], b[1] - 1), 2.6, look["pants"])
+            c.ball(b[0] + fx * 0.6, b[1], 2.0, 1.4, look["boot"], highlight=False)
         elif kind == "arm":
-            c.ball(x, y, 1.5, 2.1, look["tunic"], highlight=False)
-            c.dot(int(x), int(y + 2), look["skin"])
-        elif kind == "tail":
-            c.rect(int(round(x)) - 1, int(y), int(round(x)) + 1, int(y) + 4, shade(look["scarf"], 0.85))
+            thick_line(c, a, b, 2.3, look["tunic"])
+            c.ball(b[0], b[1], 1.2, 1.2, look["skin"], highlight=False)
         elif kind == "torso":
-            body = c.ball(x, y, 5.0, 4.3, look["tunic"])
-            c.fill(body & (np.abs(c.yy - (y + 1.6)) < 0.6), look["belt"])
-            scarf = c.ellipse_mask(x, y - 3.2, 4.4, 1.6)
-            c.fill(scarf, look["scarf"])
-            c.fill(scarf & (c.yy < y - 3.6), shade(look["scarf"], 1.2))
+            x, y = a
+            body = c.ball(x, y, 4.8, 5.4, look["tunic"], light=1.15, dark=0.8)
+            c.fill(body & (c.yy > y + 4.2), shade(look["tunic"], 0.7))
+            c.fill(body & (np.abs(c.yy - (y + 3.0)) < 0.75), look["belt"])
+            if fz > -0.2:
+                bxk = int(round(x + fx * 3.2))
+                c.dot(bxk, int(round(y + 3)), look["buckle"])
+            # Shoulder mantle of the hood.
+            mantle = c.ellipse_mask(x, y - 4.2, 5.6, 2.4)
+            c.fill(mantle, look["hood"])
+            c.fill(mantle & (c.yy > y - 3.4), shade(look["hood"], 0.8))
+        elif kind == "cape":
+            x, y = a
+            spread = 1.0 - 0.35 * abs(fx)
+            pts = [(x - 5 * spread, y), (x + 5 * spread, y), (x + 6.5 * spread - fx * 1.5, y + 12), (x - 6.5 * spread - fx * 1.5, y + 12)]
+            c.poly(pts, shade(look["hood"], 0.85))
+            c.poly([(x, y), (x + 5 * spread, y), (x + 6.5 * spread - fx * 1.5, y + 12), (x + 1 - fx * 1.5, y + 12)], shade(look["hood"], 0.72))
+        elif kind == "sheath":
+            x, y = a
+            back = (x - fx * 4.5, y + 6.5 - fz * 1.5)
+            thick_line(c, (x, y), back, 2.0, look["sheath"])
+            c.dot(int(round(back[0])), int(round(back[1])), look["buckle"])
+            if look["sheathed"] and not (attack is not None and attack[0] == "sword"):
+                hilt = (x + fx * 2.5, y - 2.5 + fz * 0.5)
+                thick_line(c, (x, y), hilt, 1.4, look["hilt"])
+                thick_line(c, (x - 1.5 * px, y - 0.5), (x + 1.5 * px, y + 0.5), 1.0, (200, 160, 70))
+        elif kind == "tool":
+            draw_tool(c, attack[0], attack[1], a, tool_angle)
 
-    # Head: every pixel is skin or hair depending on whether it faces the same way as the face.
-    hx, hy = cx, 10.5 + bob + breathe * 0.4
-    rx, ry = 7.6, 7.0
+    # Head inside a hood: the face shows only where it looks toward its facing.
+    hx, hy = bx, 12.5 + by
+    rx, ry = 5.3, 5.1
+    hood = c.ellipse_mask(hx - fx * 0.6, hy - 0.6, rx + 1.3, ry + 1.2)
+    c.fill(hood, look["hood"])
+    c.fill(hood & ((c.xx - hx) * 0.55 + (c.yy - hy) * 0.85 > 3.2), shade(look["hood"], 0.78))
+    c.fill(hood & ((c.xx - hx) * 0.55 + (c.yy - hy) * 0.85 < -4.4), shade(look["hood"], 1.2))
+    # The pointed tip of the hood hangs at the back.
+    if fz < 0.8:
+        tip = (hx - fx * 6.5, hy + 1.5 - fz * 1.5)
+        c.poly([(hx - fx * 3, hy - 4), tip, (hx - fx * 3, hy + 2)], shade(look["hood"], 0.88))
     nx = (c.xx - hx) / rx
     ny = (c.yy - hy) / ry
     head = nx ** 2 + ny ** 2 <= 1
     nz = np.sqrt(np.clip(1 - nx ** 2 - ny ** 2, 0, 1))
     toward = nx * fx + nz * fz
     lateral = nx * px + nz * pz
-    face = head & (toward > 0.15) & (ny > -0.32) & (np.abs(lateral) < 0.8)
-    hair = head & ~face
-    c.fill(head, look["skin"])
-    c.fill(face & ((nx * 0.6 + ny * 0.8) > 0.55), shade(look["skin"], 0.88))
-    c.fill(hair, look["hair"])
-    c.fill(hair & ((nx * 0.6 + ny * 0.8) > 0.45), shade(look["hair"], 0.8))
-    c.fill(hair & ((nx * 0.6 + ny * 0.8) < -0.6), shade(look["hair"], 1.25))
-    # A cheeky tuft of hair on top.
-    c.poly([(hx - 1, hy - 6), (hx + 1 - fx * 2, hy - 10), (hx + 2, hy - 6)], look["hair"])
-    c.outline()
+    face = head & (toward > 0.3) & (ny > -0.5) & (np.abs(lateral) < 0.7)
+    c.fill(face, look["skin"])
+    c.fill(face & ((nx * 0.6 + ny * 0.8) > 0.45), shade(look["skin"], 0.86))
+    c.fill(face & (ny < -0.22), look["hair"])
+    c.outline(CHAR_OUTLINE)
 
-    for offset in (-0.42, 0.42):
+    for offset in (-0.38, 0.38):
         a = phi + offset
         if math.cos(a) > 0.35:
-            ex = int(round(hx - 0.5 + rx * 0.72 * math.sin(a)))
-            ey = int(round(hy))
-            c.rect(ex, ey, ex + 1, ey + 3, (30, 20, 40))
-            c.dot(ex, ey, (255, 255, 255))
-    for offset in (-1.0, 1.0):
-        a = phi + offset
-        if math.cos(a) > 0.15:
-            c.dot(int(round(hx - 0.5 + rx * 0.82 * math.sin(a))), int(round(hy + 3)), (255, 140, 150))
-    if fz > 0.3:
-        c.dot(int(round(hx - 0.5 + rx * 0.45 * fx)), int(round(hy + 4)), (150, 60, 60))
+            ex = int(round(hx - 0.5 + rx * 0.7 * math.sin(a)))
+            ey = int(round(hy + 0.3))
+            c.rect(ex, ey, ex + 1, ey + 2, look["eye"])
+    if attack is not None and attack[2] == 2:
+        # A faint swoosh along the path of the blow.
+        tool, level, phase = attack
+        sign = -1 if fx > 0.2 or (abs(fx) <= 0.2 and fz > 0) else 1
+        for k in range(10):
+            a = face_angle + sign * 1.3 * (1 - k / 10)
+            r = 12.5
+            x, y = grip[0] + math.cos(a) * r, grip[1] + math.sin(a) * r
+            if 0 <= x < FRAME and 0 <= y < FRAME and c.px[int(y), int(x), 3] == 0:
+                c.px[int(y), int(x)] = (255, 255, 255, 90 + k * 12)
     return c
 
 
-def hero_sheet():
+def person_sheet(look):
     """8 rows (directions), columns: idle 0-1, walk 2-5."""
-    rows = []
+    result = Image.new("RGBA", (FRAME * 6, FRAME * 8))
     for direction in range(8):
-        frames = [hero_frame(direction, idle=0), hero_frame(direction, idle=1)] + [hero_frame(direction, step=s) for s in range(4)]
-        rows.append(sheet(frames))
-    result = Image.new("RGBA", (rows[0].width, HERO_SIZE * 8))
-    for i, row in enumerate(rows):
-        result.paste(row, (0, i * HERO_SIZE))
+        frames = [person_frame(direction, look, idle=0), person_frame(direction, look, idle=1)]
+        frames += [person_frame(direction, look, step=s) for s in range(4)]
+        result.paste(sheet(frames), (0, direction * FRAME))
+    return result
+
+
+def attack_sheet(tool, level):
+    """8 rows (directions), 3 columns: wind-up, mid swing, strike."""
+    result = Image.new("RGBA", (FRAME * 3, FRAME * 8))
+    for direction in range(8):
+        frames = [person_frame(direction, ADVENTURER, attack=(tool, level, phase)) for phase in range(3)]
+        result.paste(sheet(frames), (0, direction * FRAME))
     return result
 
 
@@ -402,47 +542,6 @@ def rock(color, big=True, speck=None, seed=0):
             if body[int(sy), int(sx)]:
                 c.rect(int(sx), int(sy), int(sx) + 2, int(sy) + 2, speck)
                 c.dot(int(sx), int(sy), (255, 255, 230))
-    return c.outline()
-
-
-TOOL_METALS = [(176, 186, 204), (255, 200, 70), (120, 220, 250)]   # level 1 iron, 2 gold, 3 crystal
-HANDLE = ((150, 98, 60), (186, 126, 80))
-
-
-def tool_handle(c, length=10):
-    for i in range(length):
-        c.dot(3 + i, 13 - i, HANDLE[0])
-        c.dot(4 + i, 13 - i, HANDLE[1])
-
-
-def pickaxe(level=0):
-    c = Canvas(16, 16)
-    tool_handle(c)
-    metal = TOOL_METALS[level]
-    c.poly([(6, 3), (10, 1), (15, 3), (15, 5), (11, 3.5), (8, 5)], metal)
-    c.dot(11, 2, shade(metal, 1.4))
-    return c.outline()
-
-
-def axe(level=0):
-    c = Canvas(16, 16)
-    tool_handle(c)
-    metal = TOOL_METALS[level]
-    c.poly([(9, 2), (12, 0), (15, 4), (13, 8), (10, 6)], metal)
-    c.poly([(13, 1), (15, 4), (13, 8)], shade(metal, 1.3))
-    return c.outline()
-
-
-def sword(level=0):
-    c = Canvas(16, 16)
-    metal = TOOL_METALS[level]
-    for i in range(8):
-        c.dot(6 + i, 9 - i, metal)
-        c.dot(7 + i, 9 - i, shade(metal, 1.3))
-        c.dot(6 + i, 10 - i, shade(metal, 0.8))
-    c.poly([(3, 9), (7, 13), (8, 12), (4, 8)], (120, 80, 60))
-    c.rect(2, 12, 5, 15, HANDLE[0])
-    c.dot(3, 13, HANDLE[1])
     return c.outline()
 
 
@@ -537,8 +636,9 @@ def slime_frame(color, step):
         c.rect(ex, ey - 1, ex + 1, ey + 1, (40, 24, 48))
     c.dot(10, ey + 1, (40, 24, 48))
     c.dot(11, ey + 1, (40, 24, 48))
-    c.dot(6, ey + 1, shade(color, 0.7))
-    c.dot(15, ey + 1, shade(color, 0.7))
+    # Slightly cross brows instead of blushing cheeks.
+    c.dot(7, ey - 2, (40, 24, 48))
+    c.dot(14, ey - 2, (40, 24, 48))
     return c
 
 
@@ -702,34 +802,31 @@ def app_icon(world_rgb, hero, slime, tree):
     art = Image.fromarray(world_rgb[MAP_H // 2 - 64: MAP_H // 2 + 64, MAP_W // 2 - 64: MAP_W // 2 + 64].copy(), "RGB").convert("RGBA")
     art.alpha_composite(tree.image(), (16, 26))
     art.alpha_composite(slime.image(), (86, 74))
-    art.alpha_composite(hero.image().resize((56, 56), Image.NEAREST), (38, 40))
+    art.alpha_composite(hero.image().resize((80, 80), Image.NEAREST), (26, 26))
     art.resize((1024, 1024), Image.NEAREST).convert("RGB").save(os.path.join(HERE, "..", "icon.png"))
 
 
 def main():
     os.makedirs(OUT, exist_ok=True)
-    tile, biome, rgb = paint_world()
-    anchors = []
-    for index in range(7):
-        top, edge, anchor = tile_images(index, tile, biome, rgb)
-        save(top, f"tile_{index}_top.png")
-        save(edge, f"tile_{index}_edge.png")
-        anchors.append(anchor)
-    print("tile corners", anchors, "size", top.size)
+    world = paint_world()
+    for b, layer in enumerate(world["layers"]):
+        save(Image.fromarray(layer, "RGB"), f"ground_{b}.png")
+    # Blend data per pixel: R, G = biome border wobble (+128), B = clump threshold, A = 255 where land may rise.
+    blend = np.zeros((MAP_H, MAP_W, 4), np.uint8)
+    blend[..., 0] = np.round(world["warp_x"]) + 128
+    blend[..., 1] = np.round(world["warp_y"]) + 128
+    blend[..., 2] = np.round(world["clumps"] * 255)
+    blend[..., 3] = np.where((world["tile"] >= 0) & ~world["water"], 255, 0)
+    save(Image.fromarray(blend, "RGBA"), "blend.png")
     save(ghost_tile(), "tile_ghost.png")
-    cells = biome[BIOME_CELL // 2::BIOME_CELL, BIOME_CELL // 2::BIOME_CELL].astype(np.uint8)
-    with open(os.path.join(OUT, "biome_map.bin"), "wb") as f:
-        f.write(np.array([cells.shape[1], cells.shape[0]], "<u2").tobytes())
-        f.write(cells.tobytes())
-
-    save(hero_sheet(), "hero.png")
+    save(person_sheet(ADVENTURER), "hero.png")
     for level in range(3):
-        save(pickaxe(level).image(), f"tool_pickaxe_{level}.png")
-        save(axe(level).image(), f"tool_axe_{level}.png")
-        save(sword(level).image(), f"tool_sword_{level}.png")
+        for tool in ("pickaxe", "axe", "sword"):
+            save(tool_icon(tool, level).image(), f"tool_{tool}_{level}.png")
+            save(attack_sheet(tool, level), f"hero_attack_{tool}_{level}.png")
     save(stall().image(), "stall.png")
     save(sheet([forge(s) for s in range(3)]), "forge.png")
-    save(sheet([hero_frame(0, idle=i, look=MERCHANT_LOOK) for i in range(2)]), "merchant.png")
+    save(sheet([person_frame(0, MERCHANT, idle=i) for i in range(2)]), "merchant.png")
     save(sheet([campfire(s) for s in range(3)]), "campfire.png")
     rows = Image.new("RGBA", (22 * 4, 18 * len(SLIME_COLORS)))
     for row, color in enumerate(SLIME_COLORS):
@@ -760,26 +857,24 @@ def main():
     shadow = Canvas(16, 6)
     shadow.px[shadow.ellipse_mask(8, 3, 7.6, 2.6)] = (40, 30, 80, 70)
     save(shadow.image(), "shadow.png")
-    app_icon(rgb, hero_frame(1, idle=0), slime_frame(SLIME_COLORS[1], 0), resources["tree"])
+    app_icon(compose(world, range(7))[1], person_frame(1, ADVENTURER, attack=("sword", 0, 2)), slime_frame(SLIME_COLORS[1], 0), resources["tree"])
 
     # Previews for eyeballing: the whole land with everything unlocked, and the hero turning around.
-    world = Image.new("RGBA", (MAP_W, MAP_H), (92, 194, 240, 255))
-    for index in range(7):
-        _, edge, corner = tile_images(index, tile, biome, rgb)
-        world.alpha_composite(edge, (corner[0] + MAP_W // 2, MAP_H // 2 - corner[1]))
-    for index in range(7):
-        top, _, corner = tile_images(index, tile, biome, rgb)
-        world.alpha_composite(top, (corner[0] + MAP_W // 2, MAP_H // 2 - corner[1]))
-    world.save("/tmp/world_full.png")
-    world.resize((MAP_W // 2, MAP_H // 2), Image.NEAREST).save("/tmp/world_preview.png")
-    turn = Image.new("RGBA", (HERO_SIZE * 8 + 4, HERO_SIZE * 2 + 4), (124, 214, 96, 255))
+    full = Image.new("RGBA", (MAP_W, MAP_H), (92, 194, 240, 255))
+    full.alpha_composite(coast_preview(world, range(7)))
+    full.save("/tmp/world_full.png")
+    full.resize((MAP_W // 2, MAP_H // 2), Image.NEAREST).save("/tmp/world_preview.png")
+    partial = Image.new("RGBA", (MAP_W, MAP_H), (92, 194, 240, 255))
+    partial.alpha_composite(coast_preview(world, [0, 1, 2]))
+    partial.resize((MAP_W // 2, MAP_H // 2), Image.NEAREST).save("/tmp/world_partial.png")
+    turn = Image.new("RGBA", (FRAME * 8, FRAME * 2), (124, 214, 96, 255))
     for d in range(8):
-        turn.alpha_composite(hero_frame(d, idle=0).image(), (2 + d * HERO_SIZE, 2))
-        turn.alpha_composite(hero_frame(d, step=0).image(), (2 + d * HERO_SIZE, 2 + HERO_SIZE))
-    turn.resize((turn.width * 5, turn.height * 5), Image.NEAREST).save("/tmp/hero_turn.png")
+        turn.alpha_composite(person_frame(d, ADVENTURER, idle=0).image(), (d * FRAME, 0))
+        turn.alpha_composite(person_frame(d, ADVENTURER, attack=("pickaxe", 0, 2)).image(), (d * FRAME, FRAME))
+    turn.resize((turn.width * 4, turn.height * 4), Image.NEAREST).save("/tmp/hero_turn.png")
     town = Image.new("RGBA", (220, 70), (124, 214, 96, 255))
     town.alpha_composite(stall().image(), (2, 2))
-    town.alpha_composite(hero_frame(0, look=MERCHANT_LOOK).image(), (14, 10))
+    town.alpha_composite(person_frame(0, MERCHANT).image(), (8, 2))
     town.alpha_composite(stall().image().crop((0, 28, 52, 46)), (2, 30))
     town.alpha_composite(forge(0).image(), (58, 4))
     x = 112
@@ -787,9 +882,9 @@ def main():
         img = resources[name].image()
         town.alpha_composite(img, (x, 40 - img.height // 2))
         x += img.width + 1
-    for i, tool in enumerate([pickaxe, axe, sword]):
+    for i, tool in enumerate(["pickaxe", "axe", "sword"]):
         for level in range(3):
-            town.alpha_composite(tool(level).image(), (112 + (i * 3 + level) * 11, 2))
+            town.alpha_composite(tool_icon(tool, level).image(), (112 + (i * 3 + level) * 12, 2))
     town.alpha_composite(potion_icon().image(), (200, 50))
     town.resize((town.width * 5, town.height * 5), Image.NEAREST).save("/tmp/town.png")
 

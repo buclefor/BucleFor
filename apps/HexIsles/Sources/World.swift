@@ -124,6 +124,7 @@ enum Tool: String, CaseIterable, Identifiable {
     var title: String { rawValue.capitalized }
 
     func textureName(level: Int) -> String { "tool_\(rawValue)_\(min(max(level, 1), Tool.maxLevel) - 1)" }
+    func attackSheetName(level: Int) -> String { "hero_attack_\(rawValue)_\(min(max(level, 1), Tool.maxLevel) - 1)" }
 
     /// Materials the forge needs to raise the tool from `level` to `level + 1`.
     func upgradeCost(from level: Int) -> [ItemAmount] {
@@ -164,32 +165,35 @@ struct SellOffer: Hashable {
 
 struct LandTile {
     let name: String
+    let biome: Biome
     let tier: Int
     let price: Int
     let slimeCount: Int
-    /// Top-left corner of the tile images in world coordinates (printed by tools/build_art.py).
-    let imageCorner: CGPoint
 }
 
-/// Seven big pointy-top hexagonal tiles of land that join edge to edge into one island:
+/// Seven pointy-top hexagonal tiles of land that join edge to edge into one island:
 /// the home tile in the middle and six around it, counter-clockwise from the east.
+/// Each tile has a short code (#1 to #7) to talk about it, shown on the map.
 enum World {
-    static let radius: CGFloat = 280
+    static let radius: CGFloat = 200
     static let spacing: CGFloat = sqrt(3) * radius
     static let apothem: CGFloat = radius * sqrt(3) / 2
-    static let resourceCap = 36
+    static let resourceCap = 26
 
     static let tiles: [LandTile] = [
-        LandTile(name: "Home Meadow", tier: 0, price: 0, slimeCount: 3, imageCorner: CGPoint(x: -253, y: 290)),
-        LandTile(name: "Sunny Meadow", tier: 1, price: 10, slimeCount: 4, imageCorner: CGPoint(x: 231, y: 290)),
-        LandTile(name: "Blossom Grove", tier: 2, price: 25, slimeCount: 5, imageCorner: CGPoint(x: -11, y: 710)),
-        LandTile(name: "Petal Hills", tier: 3, price: 40, slimeCount: 5, imageCorner: CGPoint(x: -496, y: 710)),
-        LandTile(name: "Golden Dunes", tier: 3, price: 30, slimeCount: 5, imageCorner: CGPoint(x: -738, y: 291)),
-        LandTile(name: "Cactus Flats", tier: 4, price: 50, slimeCount: 6, imageCorner: CGPoint(x: -496, y: -129)),
-        LandTile(name: "Breezy Meadow", tier: 1, price: 15, slimeCount: 4, imageCorner: CGPoint(x: -11, y: -130)),
+        LandTile(name: "Home Meadow", biome: .meadow, tier: 0, price: 0, slimeCount: 2),
+        LandTile(name: "Sunny Meadow", biome: .meadow, tier: 1, price: 10, slimeCount: 3),
+        LandTile(name: "Blossom Grove", biome: .blossom, tier: 2, price: 25, slimeCount: 4),
+        LandTile(name: "Petal Hills", biome: .blossom, tier: 3, price: 40, slimeCount: 4),
+        LandTile(name: "Golden Dunes", biome: .desert, tier: 3, price: 30, slimeCount: 4),
+        LandTile(name: "Cactus Flats", biome: .desert, tier: 4, price: 50, slimeCount: 5),
+        LandTile(name: "Breezy Meadow", biome: .meadow, tier: 1, price: 15, slimeCount: 3),
     ]
 
     static var tileCount: Int { tiles.count }
+
+    static func code(of tile: Int) -> String { "#\(tile + 1)" }
+    static func label(of tile: Int) -> String { "\(code(of: tile)) \(tiles[tile].name)" }
 
     static func center(of tile: Int) -> CGPoint {
         guard tile > 0 else { return .zero }
@@ -204,6 +208,10 @@ enum World {
         let y = abs(point.y - c.y)
         let r = radius - inset * 2 / sqrt(3)
         return x <= apothem - inset && y + x / sqrt(3) <= r
+    }
+
+    static func tile(at point: CGPoint) -> Int? {
+        (0..<tileCount).first { isInside(point, tile: $0, inset: 0) }
     }
 
     static func neighbors(of tile: Int) -> [Int] {
@@ -226,31 +234,6 @@ enum World {
         let ry = point.y - mid.y
         let t = max(-radius / 2, min(radius / 2, rx * along.dx + ry * along.dy))
         return hypot(rx - along.dx * t, ry - along.dy * t)
-    }
-
-    // MARK: Biome map
-
-    private static let mapWidth: CGFloat = 1560
-    private static let mapHeight: CGFloat = 1500
-    private static let cell: CGFloat = 4
-
-    private static let biomeMap: (columns: Int, rows: Int, cells: [UInt8]) = {
-        guard let url = Bundle.main.url(forResource: "biome_map", withExtension: "bin"),
-              let data = try? Data(contentsOf: url), data.count > 4 else { return (0, 0, []) }
-        let bytes = [UInt8](data)
-        let columns = Int(bytes[0]) | Int(bytes[1]) << 8
-        let rows = Int(bytes[2]) | Int(bytes[3]) << 8
-        return (columns, rows, Array(bytes[4...]))
-    }()
-
-    /// The ground type at a point; borders between biomes are patchy, as painted.
-    static func biome(at point: CGPoint) -> Biome {
-        let map = biomeMap
-        let column = Int((point.x + mapWidth / 2) / cell)
-        let row = Int((mapHeight / 2 - point.y) / cell)
-        guard column >= 0, row >= 0, column < map.columns, row < map.rows,
-              row * map.columns + column < map.cells.count else { return .meadow }
-        return Biome(rawValue: Int(map.cells[row * map.columns + column])) ?? .meadow
     }
 }
 

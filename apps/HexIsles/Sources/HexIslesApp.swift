@@ -58,7 +58,10 @@ struct HUDView: View {
         ZStack {
             VStack(spacing: 0) {
                 HStack(alignment: .top) {
-                    HeartsView(hearts: state.hearts, maxHearts: state.maxHearts)
+                    VStack(alignment: .leading, spacing: 8) {
+                        HeartsView(hearts: state.hearts, maxHearts: state.maxHearts)
+                        MiniMap(state: state)
+                    }
                     Spacer()
                     HStack(spacing: 10) {
                         CoinChip(amount: state.count(.coin))
@@ -104,6 +107,7 @@ struct HUDView: View {
                     case .inventory: InventoryPanel(state: state)
                     case .shop: ShopPanel(state: state)
                     case .forge: ForgePanel(state: state)
+                    case .map: MapPanel(state: state)
                     }
                 }
                 .transition(.scale(scale: 0.85).combined(with: .opacity))
@@ -160,7 +164,7 @@ struct UnlockCard: View {
         HStack(spacing: 14) {
             PixelImage(name: "ui_lock", height: 30)
             VStack(alignment: .leading, spacing: 4) {
-                Text(offer.name)
+                Text(World.label(of: offer.tile))
                     .font(.system(size: 17, weight: .heavy, design: .rounded))
                     .foregroundColor(Palette.ink)
                 HStack(spacing: 4) {
@@ -436,5 +440,173 @@ struct ItemSlot: View {
         }
         .buttonStyle(.plain)
         .accessibilityLabel("\(item.title): \(amount)")
+    }
+}
+
+// MARK: - Maps
+
+/// Converts between world points and pixels of the land picture (world 0,0 is its centre).
+enum MapGeometry {
+    static let size = CGSize(width: LandRenderer.width, height: LandRenderer.height)
+
+    static func pixel(_ point: CGPoint) -> CGPoint {
+        CGPoint(x: point.x + size.width / 2, y: size.height / 2 - point.y)
+    }
+
+    static func hexagon(tile: Int, scale: CGFloat) -> Path {
+        let c = pixel(World.center(of: tile))
+        return Path { path in
+            for k in 0..<6 {
+                let angle = CGFloat.pi / 2 + CGFloat(k) * .pi / 3
+                let p = CGPoint(x: (c.x + cos(angle) * World.radius) * scale, y: (c.y - sin(angle) * World.radius) * scale)
+                if k == 0 { path.move(to: p) } else { path.addLine(to: p) }
+            }
+            path.closeSubpath()
+        }
+    }
+}
+
+/// The whole island drawn at a given scale: land, outlines of land still for sale, tile codes and the hero.
+struct MapCanvas: View {
+    @ObservedObject var state: GameState
+    let scale: CGFloat
+    let showsNames: Bool
+
+    var body: some View {
+        let size = CGSize(width: MapGeometry.size.width * scale, height: MapGeometry.size.height * scale)
+        ZStack(alignment: .topLeading) {
+            Color(red: 0.36, green: 0.76, blue: 0.94)
+            if let image = state.mapImage {
+                Image(uiImage: image)
+                    .interpolation(.none)
+                    .resizable()
+                    .frame(width: size.width, height: size.height)
+            }
+            ForEach(0..<World.tileCount, id: \.self) { tile in
+                if !state.unlockedTiles.contains(tile) {
+                    MapGeometry.hexagon(tile: tile, scale: scale)
+                        .stroke(Color.white.opacity(0.7), style: StrokeStyle(lineWidth: max(1, 2 * scale * 2), dash: [5, 4]))
+                }
+            }
+            ForEach(0..<World.tileCount, id: \.self) { tile in
+                let c = MapGeometry.pixel(World.center(of: tile))
+                VStack(spacing: 1) {
+                    Text(World.code(of: tile))
+                        .font(.system(size: showsNames ? 16 : 9, weight: .heavy, design: .rounded))
+                    if showsNames {
+                        Text(World.tiles[tile].name)
+                            .font(.system(size: 11, weight: .bold, design: .rounded))
+                        if !state.unlockedTiles.contains(tile) {
+                            HStack(spacing: 2) {
+                                PixelImage(name: ItemKind.coin.textureName, height: 11)
+                                Text("\(World.tiles[tile].price)")
+                                    .font(.system(size: 11, weight: .heavy, design: .rounded))
+                            }
+                        }
+                    }
+                }
+                .foregroundColor(.white)
+                .shadow(color: Palette.ink.opacity(0.8), radius: 0, x: 0, y: 1.5)
+                .fixedSize()
+                .position(x: c.x * scale, y: c.y * scale)
+            }
+            let hero = MapGeometry.pixel(state.heroPosition)
+            Circle()
+                .fill(Color.white)
+                .overlay(Circle().stroke(Palette.ink, lineWidth: 2))
+                .frame(width: showsNames ? 12 : 7, height: showsNames ? 12 : 7)
+                .position(x: hero.x * scale, y: hero.y * scale)
+        }
+        .frame(width: size.width, height: size.height)
+    }
+}
+
+/// A small map of the whole island in the corner; tap it to open the big one.
+struct MiniMap: View {
+    @ObservedObject var state: GameState
+    private let width: CGFloat = 124
+
+    var body: some View {
+        let scale = width / MapGeometry.size.width
+        VStack(alignment: .leading, spacing: 4) {
+            Button {
+                state.open(.map)
+            } label: {
+                MapCanvas(state: state, scale: scale, showsNames: false)
+                    .clipShape(RoundedRectangle(cornerRadius: 12))
+                    .overlay(RoundedRectangle(cornerRadius: 12).stroke(Palette.ink, lineWidth: 3))
+            }
+            .buttonStyle(.plain)
+            if let tile = state.currentTile {
+                Text(World.label(of: tile))
+                    .font(.system(size: 12, weight: .heavy, design: .rounded))
+                    .foregroundColor(.white)
+                    .shadow(color: Palette.ink.opacity(0.8), radius: 0, x: 0, y: 1.5)
+                    .allowsHitTesting(false)
+            }
+        }
+    }
+}
+
+/// The big map: pinch with two fingers to zoom, drag to look around.
+struct MapPanel: View {
+    @ObservedObject var state: GameState
+    @State private var zoom: CGFloat = 1
+    @State private var pinch: CGFloat = 1
+    @State private var offset = CGSize.zero
+    @State private var drag = CGSize.zero
+
+    var body: some View {
+        GeometryReader { geometry in
+            let fit = min(geometry.size.width / MapGeometry.size.width, geometry.size.height / MapGeometry.size.height) * 0.92
+            let scale = min(6, max(1, zoom * pinch))
+            ZStack {
+                Color.black.opacity(0.55).ignoresSafeArea()
+                MapCanvas(state: state, scale: fit, showsNames: true)
+                    .clipShape(RoundedRectangle(cornerRadius: 18))
+                    .overlay(RoundedRectangle(cornerRadius: 18).stroke(Palette.ink, lineWidth: 3))
+                    .scaleEffect(scale)
+                    .offset(x: offset.width + drag.width, y: offset.height + drag.height)
+                    .gesture(
+                        MagnificationGesture()
+                            .onChanged { pinch = $0 }
+                            .onEnded { value in
+                                zoom = min(6, max(1, zoom * value))
+                                pinch = 1
+                            }
+                            .simultaneously(with: DragGesture()
+                                .onChanged { drag = $0.translation }
+                                .onEnded { value in
+                                    offset.width += value.translation.width
+                                    offset.height += value.translation.height
+                                    drag = .zero
+                                })
+                    )
+                    .onTapGesture(count: 2) {
+                        withAnimation(.spring(response: 0.3, dampingFraction: 0.8)) {
+                            zoom = 1
+                            offset = .zero
+                        }
+                    }
+                VStack {
+                    HStack {
+                        Spacer()
+                        Button(action: state.closePanel) {
+                            Image(systemName: "xmark")
+                                .font(.system(size: 16, weight: .heavy))
+                                .foregroundColor(Palette.ink)
+                                .frame(width: 40, height: 40)
+                                .background(Circle().fill(Palette.cream))
+                                .overlay(Circle().stroke(Palette.ink, lineWidth: 3))
+                        }
+                        .buttonStyle(.plain)
+                    }
+                    Spacer()
+                }
+                .padding(18)
+            }
+            .frame(width: geometry.size.width, height: geometry.size.height)
+        }
+        .ignoresSafeArea()
     }
 }
