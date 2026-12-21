@@ -3,50 +3,31 @@ import SwiftUI
 
 @main
 struct HexIslesApp: App {
+    init() {
+        PixelStyle.registerFont()
+    }
+
     var body: some Scene {
         WindowGroup {
-            GameView()
+            RootView()
         }
     }
-}
-
-enum Palette {
-    static let ink = Color(red: 0.2, green: 0.12, blue: 0.25)
-    static let cream = Color(red: 1, green: 0.97, blue: 0.91)
-    static let pink = Color(red: 1, green: 0.45, blue: 0.62)
-    static let soft = Color(red: 0.93, green: 0.88, blue: 0.82)
 }
 
 struct GameView: View {
-    @StateObject private var state = GameState()
-    @State private var scene: GameScene?
+    let session: GameSession
+    @ObservedObject private var state: GameState
+
+    init(session: GameSession) {
+        self.session = session
+        _state = ObservedObject(wrappedValue: session.state)
+    }
 
     var body: some View {
         ZStack {
-            Color(red: 0.36, green: 0.76, blue: 0.94).ignoresSafeArea()
-            if let scene = scene {
-                SpriteView(scene: scene, isPaused: state.panel != nil).ignoresSafeArea()
-            }
+            PixelStyle.sky.ignoresSafeArea()
+            SpriteView(scene: session.scene, isPaused: state.panel != nil).ignoresSafeArea()
             HUDView(state: state)
-        }
-        .statusBar(hidden: true)
-        .onAppear {
-            if scene == nil { scene = GameScene(size: CGSize(width: 844, height: 390), state: state) }
-        }
-    }
-}
-
-struct PixelImage: View {
-    let name: String
-    let height: CGFloat
-
-    var body: some View {
-        if let image = UIImage(named: name) {
-            Image(uiImage: image)
-                .interpolation(.none)
-                .resizable()
-                .aspectRatio(contentMode: .fit)
-                .frame(height: height)
         }
     }
 }
@@ -70,13 +51,20 @@ struct HUDView: View {
                         } label: {
                             PixelImage(name: "ui_bag", height: 28)
                                 .frame(width: 46, height: 46)
-                                .background(RoundedRectangle(cornerRadius: 14).fill(Palette.cream))
-                                .overlay(RoundedRectangle(cornerRadius: 14).stroke(Palette.ink, lineWidth: 3))
                         }
-                        .buttonStyle(.plain)
+                        .buttonStyle(PixelButtonStyle())
                     }
                 }
                 Spacer()
+                if let toast = state.toast {
+                    PixelText(toast, size: 13)
+                        .padding(.horizontal, 12)
+                        .padding(.vertical, 8)
+                        .background(Bevel(fill: Color(white: 0.15), light: Color(white: 0.3), dark: Color(white: 0.05)).opacity(0.9))
+                        .padding(.bottom, 8)
+                        .transition(.opacity)
+                        .allowsHitTesting(false)
+                }
                 if state.panel == nil {
                     if let offer = state.offer {
                         UnlockCard(offer: offer, state: state)
@@ -93,10 +81,7 @@ struct HUDView: View {
             .padding(.vertical, 14)
 
             if state.isDown {
-                Text("Oops!")
-                    .font(.system(size: 40, weight: .heavy, design: .rounded))
-                    .foregroundColor(.white)
-                    .shadow(color: Palette.ink.opacity(0.6), radius: 0, x: 0, y: 3)
+                PixelText("Knocked out!", size: 36)
                     .transition(.scale.combined(with: .opacity))
                     .allowsHitTesting(false)
             }
@@ -110,12 +95,13 @@ struct HUDView: View {
                     case .map: MapPanel(state: state)
                     }
                 }
-                .transition(.scale(scale: 0.85).combined(with: .opacity))
+                .transition(.opacity)
             }
         }
-        .animation(.spring(response: 0.3, dampingFraction: 0.75), value: state.offer)
-        .animation(.spring(response: 0.3, dampingFraction: 0.75), value: state.panel)
-        .animation(.spring(response: 0.3, dampingFraction: 0.75), value: state.station)
+        .animation(.easeOut(duration: 0.18), value: state.offer)
+        .animation(.easeOut(duration: 0.15), value: state.panel)
+        .animation(.easeOut(duration: 0.18), value: state.station)
+        .animation(.easeOut(duration: 0.2), value: state.toast)
         .animation(.easeOut(duration: 0.25), value: state.isDown)
     }
 }
@@ -128,10 +114,8 @@ struct HeartsView: View {
         HStack(spacing: 4) {
             ForEach(0..<maxHearts, id: \.self) { index in
                 PixelImage(name: index < hearts ? "ui_heart" : "ui_heart_empty", height: 22)
-                    .scaleEffect(index == hearts - 1 ? 1.08 : 1)
             }
         }
-        .animation(.spring(response: 0.25, dampingFraction: 0.5), value: hearts)
         .allowsHitTesting(false)
     }
 }
@@ -140,17 +124,13 @@ struct CoinChip: View {
     let amount: Int
 
     var body: some View {
-        HStack(spacing: 6) {
+        HStack(spacing: 8) {
             PixelImage(name: "item_coin", height: 20)
-            Text("\(amount)")
-                .font(.system(size: 18, weight: .heavy, design: .rounded))
-                .foregroundColor(Palette.ink)
-                .monospacedDigit()
+            PixelText("\(amount)", size: 16)
         }
         .padding(.horizontal, 12)
         .frame(height: 46)
-        .background(Capsule().fill(Palette.cream))
-        .overlay(Capsule().stroke(Palette.ink, lineWidth: 3))
+        .background(Bevel(fill: PixelStyle.button, light: PixelStyle.buttonLight, dark: PixelStyle.buttonDark))
         .allowsHitTesting(false)
     }
 }
@@ -163,36 +143,22 @@ struct UnlockCard: View {
         let affordable = state.canAfford(offer.price)
         HStack(spacing: 14) {
             PixelImage(name: "ui_lock", height: 30)
-            VStack(alignment: .leading, spacing: 4) {
-                Text(World.label(of: offer.tile))
-                    .font(.system(size: 17, weight: .heavy, design: .rounded))
-                    .foregroundColor(Palette.ink)
-                HStack(spacing: 4) {
-                    PixelImage(name: ItemKind.coin.textureName, height: 16)
-                    Text("\(offer.price)")
-                        .font(.system(size: 15, weight: .heavy, design: .rounded))
-                        .foregroundColor(affordable ? Palette.ink : Palette.pink)
-                        .monospacedDigit()
+            VStack(alignment: .leading, spacing: 6) {
+                // What lies beyond stays a surprise until it is bought.
+                PixelText("\(World.code(of: offer.tile)) Unknown land", size: 15, color: PixelStyle.ink, shadow: false)
+                HStack(spacing: 6) {
+                    PixelImage(name: ItemKind.coin.textureName, height: 14)
+                    PixelText("\(offer.price)", size: 13, color: affordable ? PixelStyle.ink : PixelStyle.warn, shadow: false)
                 }
             }
-            Button {
+            PixelButton(title: "Unlock", kind: .accent, enabled: affordable, height: 38) {
                 state.requestUnlock()
-            } label: {
-                Text("Unlock")
-                    .font(.system(size: 16, weight: .heavy, design: .rounded))
-                    .foregroundColor(.white)
-                    .padding(.horizontal, 18)
-                    .frame(height: 40)
-                    .background(Capsule().fill(affordable ? Palette.pink : Color.gray.opacity(0.6)))
-                    .overlay(Capsule().stroke(Palette.ink, lineWidth: 3))
             }
-            .buttonStyle(.plain)
         }
         .padding(.leading, 16)
-        .padding(.trailing, 8)
-        .padding(.vertical, 8)
-        .background(RoundedRectangle(cornerRadius: 22).fill(Palette.cream))
-        .overlay(RoundedRectangle(cornerRadius: 22).stroke(Palette.ink, lineWidth: 3))
+        .padding(.trailing, 10)
+        .padding(.vertical, 10)
+        .background(Bevel.panel)
     }
 }
 
@@ -204,20 +170,16 @@ struct StationButton: View {
         Button(action: action) {
             HStack(spacing: 10) {
                 PixelImage(name: station == .shop ? "item_potion" : Tool.pickaxe.textureName(level: 1), height: 24)
-                Text(station.title)
-                    .font(.system(size: 17, weight: .heavy, design: .rounded))
-                    .foregroundColor(.white)
+                PixelText(station.title, size: 16)
             }
             .padding(.horizontal, 22)
             .frame(height: 46)
-            .background(Capsule().fill(Palette.pink))
-            .overlay(Capsule().stroke(Palette.ink, lineWidth: 3))
         }
-        .buttonStyle(.plain)
+        .buttonStyle(PixelButtonStyle(kind: .accent))
     }
 }
 
-/// The shared cream card with a title and a close button that every menu uses.
+/// The shared square panel with a title and a close button that every menu uses.
 struct PanelFrame<Content: View>: View {
     let title: String
     @ObservedObject var state: GameState
@@ -231,50 +193,21 @@ struct PanelFrame<Content: View>: View {
 
     var body: some View {
         ZStack {
-            Color.black.opacity(0.35)
+            Color.black.opacity(0.45)
                 .ignoresSafeArea()
                 .onTapGesture { state.closePanel() }
             VStack(spacing: 12) {
-                HStack {
-                    Text(title)
-                        .font(.system(size: 22, weight: .heavy, design: .rounded))
-                        .foregroundColor(Palette.ink)
+                HStack(spacing: 12) {
+                    PixelText(title, size: 20, color: PixelStyle.ink, shadow: false)
                     Spacer()
                     CoinChip(amount: state.count(.coin)).scaleEffect(0.8)
-                    Button(action: state.closePanel) {
-                        Image(systemName: "xmark")
-                            .font(.system(size: 15, weight: .heavy))
-                            .foregroundColor(Palette.ink)
-                            .frame(width: 34, height: 34)
-                            .background(Circle().fill(Palette.soft))
-                    }
-                    .buttonStyle(.plain)
+                    PixelButton(title: "X", width: 38, height: 34, action: state.closePanel)
                 }
                 content
             }
-            .padding(18)
-            .background(RoundedRectangle(cornerRadius: 26).fill(Palette.cream))
-            .overlay(RoundedRectangle(cornerRadius: 26).stroke(Palette.ink, lineWidth: 3))
+            .padding(16)
+            .background(Bevel.panel)
         }
-    }
-}
-
-struct PillButton: View {
-    let title: String
-    let enabled: Bool
-    let action: () -> Void
-
-    var body: some View {
-        Button(action: action) {
-            Text(title)
-                .font(.system(size: 14, weight: .heavy, design: .rounded))
-                .foregroundColor(.white)
-                .padding(.horizontal, 14)
-                .frame(height: 32)
-                .background(Capsule().fill(enabled ? Palette.pink : Color.gray.opacity(0.55)))
-                .overlay(Capsule().stroke(Palette.ink, lineWidth: 2.5))
-        }
-        .buttonStyle(.plain)
     }
 }
 
@@ -287,10 +220,7 @@ struct CostChips: View {
             ForEach(cost, id: \.self) { price in
                 HStack(spacing: 3) {
                     PixelImage(name: price.item.textureName, height: 16)
-                    Text("\(price.amount)")
-                        .font(.system(size: 14, weight: .bold, design: .rounded))
-                        .foregroundColor(state.count(price.item) >= price.amount ? Palette.ink : Palette.pink)
-                        .monospacedDigit()
+                    PixelText("\(price.amount)", size: 12, color: state.count(price.item) >= price.amount ? PixelStyle.ink : PixelStyle.warn, shadow: false)
                 }
             }
         }
@@ -299,120 +229,121 @@ struct CostChips: View {
 
 struct InventoryPanel: View {
     @ObservedObject var state: GameState
-    private let slots = 12
-    private let columns = Array(repeating: GridItem(.fixed(58), spacing: 10), count: 6)
+    private let slots = 15
+    private let columns = Array(repeating: GridItem(.fixed(52), spacing: 6), count: 8)
 
     var body: some View {
         let owned = ItemKind.allCases.filter { state.count($0) > 0 }
         PanelFrame(title: "Items", state: state) {
-            LazyVGrid(columns: columns, spacing: 10) {
-                ForEach(0..<slots, id: \.self) { index in
-                    if index < owned.count {
-                        ItemSlot(item: owned[index], amount: state.count(owned[index])) {
-                            state.use(owned[index])
+            HStack(alignment: .top, spacing: 16) {
+                VStack(spacing: 8) {
+                    LazyVGrid(columns: columns, spacing: 6) {
+                        ForEach(0..<max(slots, owned.count), id: \.self) { index in
+                            if index < owned.count {
+                                ItemSlot(item: owned[index], amount: state.count(owned[index])) {
+                                    state.use(owned[index])
+                                }
+                            } else {
+                                Bevel.slot.frame(width: 52, height: 52)
+                            }
                         }
-                    } else {
-                        RoundedRectangle(cornerRadius: 14)
-                            .fill(Palette.soft.opacity(0.6))
-                            .frame(width: 58, height: 58)
+                    }
+                    .frame(width: 8 * 52 + 7 * 6)
+                    PixelText("Tap a berry or a potion to heal", size: 11, color: PixelStyle.ink, shadow: false)
+                }
+                VStack(spacing: 8) {
+                    PixelText("Options", size: 14, color: PixelStyle.ink, shadow: false)
+                    PixelButton(title: state.effectsMuted ? "Sounds: Off" : "Sounds: On", width: 150, height: 34, size: 13, action: state.toggleEffects)
+                    PixelButton(title: state.musicMuted ? "Music: Off" : "Music: On", width: 150, height: 34, size: 13, action: state.toggleMusic)
+                    Spacer().frame(height: 8)
+                    PixelButton(title: "Save & quit", kind: .danger, width: 150, height: 34, size: 13) {
+                        state.panel = nil
+                        state.onQuit?()
                     }
                 }
             }
-            Text("Tap a berry or a potion to heal")
-                .font(.system(size: 13, weight: .semibold, design: .rounded))
-                .foregroundColor(Palette.ink.opacity(0.6))
         }
     }
 }
 
-/// The merchant sells potions and buys bundles of materials for coins.
+/// The merchant sells potions and buys bundles of materials: the only way to earn coins.
 struct ShopPanel: View {
     @ObservedObject var state: GameState
-    private let columns = Array(repeating: GridItem(.fixed(118), spacing: 8), count: 4)
+    private let columns = Array(repeating: GridItem(.fixed(122), spacing: 6), count: 4)
 
     var body: some View {
         PanelFrame(title: "Shop", state: state) {
             HStack(spacing: 10) {
-                PixelImage(name: ItemKind.potion.textureName, height: 30)
-                VStack(alignment: .leading, spacing: 2) {
-                    Text("Potion")
-                        .font(.system(size: 16, weight: .heavy, design: .rounded))
-                        .foregroundColor(Palette.ink)
-                    Text("Heals \(GameState.potionHealing) hearts")
-                        .font(.system(size: 12, weight: .semibold, design: .rounded))
-                        .foregroundColor(Palette.ink.opacity(0.6))
+                PixelImage(name: ItemKind.potion.textureName, height: 28)
+                VStack(alignment: .leading, spacing: 4) {
+                    PixelText("Potion", size: 14)
+                    PixelText("Heals \(GameState.potionHealing) hearts", size: 10, color: Color(white: 0.9))
                 }
                 Spacer()
                 CostChips(cost: [ItemAmount(item: .coin, amount: GameState.potionPrice)], state: state)
-                PillButton(title: "Buy", enabled: state.canAfford(GameState.potionPrice), action: state.buyPotion)
+                PixelButton(title: "Buy", kind: .accent, enabled: state.canAfford(GameState.potionPrice), width: 70, height: 30, size: 13, action: state.buyPotion)
             }
             .padding(10)
-            .background(RoundedRectangle(cornerRadius: 16).fill(Color.white))
-            LazyVGrid(columns: columns, spacing: 8) {
-                ForEach(SellOffer.all, id: \.self) { offer in
-                    VStack(spacing: 6) {
-                        HStack(spacing: 4) {
-                            PixelImage(name: offer.item.textureName, height: 18)
-                            Text("\(offer.amount)")
-                                .font(.system(size: 13, weight: .heavy, design: .rounded))
-                            Image(systemName: "arrow.right")
-                                .font(.system(size: 10, weight: .heavy))
-                            PixelImage(name: ItemKind.coin.textureName, height: 16)
-                            Text("\(offer.coins)")
-                                .font(.system(size: 13, weight: .heavy, design: .rounded))
+            .frame(width: 4 * 122 + 3 * 6)
+            .background(Bevel.slot)
+            ScrollView {
+                LazyVGrid(columns: columns, spacing: 6) {
+                    ForEach(SellOffer.all, id: \.self) { offer in
+                        VStack(spacing: 6) {
+                            HStack(spacing: 4) {
+                                PixelImage(name: offer.item.textureName, height: 16)
+                                PixelText("\(offer.amount)", size: 12)
+                                PixelText(">", size: 12)
+                                PixelImage(name: ItemKind.coin.textureName, height: 14)
+                                PixelText("\(offer.coins)", size: 12)
+                            }
+                            PixelButton(title: "Sell", enabled: state.count(offer.item) >= offer.amount, width: 80, height: 28, size: 12) {
+                                state.sell(offer)
+                            }
                         }
-                        .foregroundColor(Palette.ink)
-                        PillButton(title: "Sell", enabled: state.count(offer.item) >= offer.amount) {
-                            state.sell(offer)
-                        }
+                        .frame(width: 122)
+                        .padding(.vertical, 8)
+                        .background(Bevel.slot)
                     }
-                    .frame(width: 118)
-                    .padding(.vertical, 8)
-                    .background(RoundedRectangle(cornerRadius: 14).fill(Color.white))
                 }
             }
+            .frame(height: 200)
         }
     }
 }
 
-/// The anvil raises a tool one level at a time; each level hits harder.
+/// The anvil raises a tool one level at a time; each level hits harder and better pickaxes break tougher ores.
 struct ForgePanel: View {
     @ObservedObject var state: GameState
 
     var body: some View {
         PanelFrame(title: "Forge", state: state) {
-            VStack(spacing: 8) {
+            VStack(spacing: 6) {
                 ForEach(Tool.allCases) { tool in
                     let level = state.level(of: tool)
                     let maxed = level >= Tool.maxLevel
                     let cost = tool.upgradeCost(from: level)
                     HStack(spacing: 12) {
-                        PixelImage(name: tool.textureName(level: level), height: 32)
-                        VStack(alignment: .leading, spacing: 2) {
-                            Text(tool.title)
-                                .font(.system(size: 16, weight: .heavy, design: .rounded))
-                                .foregroundColor(Palette.ink)
-                            Text("Level \(level)")
-                                .font(.system(size: 12, weight: .semibold, design: .rounded))
-                                .foregroundColor(Palette.ink.opacity(0.6))
+                        PixelImage(name: tool.textureName(level: level), height: 30)
+                        VStack(alignment: .leading, spacing: 4) {
+                            PixelText(tool.title, size: 14)
+                            PixelText("Level \(level)", size: 10, color: Color(white: 0.9))
                         }
                         .frame(width: 80, alignment: .leading)
                         if maxed {
                             Spacer()
-                            Text("Max level")
-                                .font(.system(size: 14, weight: .heavy, design: .rounded))
-                                .foregroundColor(Palette.ink.opacity(0.6))
+                            PixelText("Max level", size: 13)
                         } else {
                             CostChips(cost: cost, state: state)
                             Spacer()
-                            PillButton(title: "Upgrade", enabled: state.has(cost)) {
+                            PixelButton(title: "Upgrade", kind: .accent, enabled: state.has(cost), height: 30, size: 12) {
                                 state.upgrade(tool)
                             }
                         }
                     }
                     .padding(10)
-                    .frame(width: 440)
-                    .background(RoundedRectangle(cornerRadius: 16).fill(Color.white))
+                    .frame(width: 500)
+                    .background(Bevel.slot)
                 }
             }
         }
@@ -427,16 +358,13 @@ struct ItemSlot: View {
     var body: some View {
         Button(action: onTap) {
             ZStack(alignment: .bottomTrailing) {
-                PixelImage(name: item.textureName, height: 34)
-                    .frame(width: 58, height: 58)
-                Text("\(amount)")
-                    .font(.system(size: 13, weight: .heavy, design: .rounded))
-                    .foregroundColor(Palette.ink)
+                PixelImage(name: item.textureName, height: 30)
+                    .frame(width: 52, height: 52)
+                PixelText("\(amount)", size: 12)
                     .padding(.horizontal, 5)
-                    .padding(.bottom, 3)
+                    .padding(.bottom, 4)
             }
-            .background(RoundedRectangle(cornerRadius: 14).fill(Color.white))
-            .overlay(RoundedRectangle(cornerRadius: 14).stroke(Palette.ink.opacity(0.85), lineWidth: 2.5))
+            .background(Bevel.slot)
         }
         .buttonStyle(.plain)
         .accessibilityLabel("\(item.title): \(amount)")
@@ -466,7 +394,7 @@ enum MapGeometry {
     }
 }
 
-/// The whole island drawn at a given scale: land, outlines of land still for sale, tile codes and the hero.
+/// The whole map drawn at a given scale: land, outlines of land still for sale, tile codes and the hero.
 struct MapCanvas: View {
     @ObservedObject var state: GameState
     let scale: CGFloat
@@ -475,7 +403,7 @@ struct MapCanvas: View {
     var body: some View {
         let size = CGSize(width: MapGeometry.size.width * scale, height: MapGeometry.size.height * scale)
         ZStack(alignment: .topLeading) {
-            Color(red: 0.36, green: 0.76, blue: 0.94)
+            PixelStyle.sky
             if let image = state.mapImage {
                 Image(uiImage: image)
                     .interpolation(.none)
@@ -485,43 +413,40 @@ struct MapCanvas: View {
             ForEach(0..<World.tileCount, id: \.self) { tile in
                 if !state.unlockedTiles.contains(tile) {
                     MapGeometry.hexagon(tile: tile, scale: scale)
-                        .stroke(Color.white.opacity(0.7), style: StrokeStyle(lineWidth: max(1, 2 * scale * 2), dash: [5, 4]))
+                        .stroke(Color.white.opacity(0.7), style: StrokeStyle(lineWidth: max(1, 4 * scale), dash: [5, 4]))
                 }
             }
             ForEach(0..<World.tileCount, id: \.self) { tile in
                 let c = MapGeometry.pixel(World.center(of: tile))
-                VStack(spacing: 1) {
-                    Text(World.code(of: tile))
-                        .font(.system(size: showsNames ? 16 : 9, weight: .heavy, design: .rounded))
-                    if showsNames {
-                        Text(World.tiles[tile].name)
-                            .font(.system(size: 11, weight: .bold, design: .rounded))
-                        if !state.unlockedTiles.contains(tile) {
-                            HStack(spacing: 2) {
-                                PixelImage(name: ItemKind.coin.textureName, height: 11)
-                                Text("\(World.tiles[tile].price)")
-                                    .font(.system(size: 11, weight: .heavy, design: .rounded))
-                            }
+                let owned = state.unlockedTiles.contains(tile)
+                let forSale = !owned && World.neighbors(of: tile).contains { state.unlockedTiles.contains($0) }
+                VStack(spacing: 3) {
+                    PixelText(World.code(of: tile), size: showsNames ? 14 : 7, shadow: showsNames)
+                    if showsNames, owned {
+                        PixelText(World.tiles[tile].name, size: 10)
+                    }
+                    if showsNames, forSale {
+                        PixelText("???", size: 10)
+                        HStack(spacing: 3) {
+                            PixelImage(name: ItemKind.coin.textureName, height: 10)
+                            PixelText("\(World.tiles[tile].price)", size: 10)
                         }
                     }
                 }
-                .foregroundColor(.white)
-                .shadow(color: Palette.ink.opacity(0.8), radius: 0, x: 0, y: 1.5)
-                .fixedSize()
                 .position(x: c.x * scale, y: c.y * scale)
             }
             let hero = MapGeometry.pixel(state.heroPosition)
-            Circle()
+            Rectangle()
                 .fill(Color.white)
-                .overlay(Circle().stroke(Palette.ink, lineWidth: 2))
-                .frame(width: showsNames ? 12 : 7, height: showsNames ? 12 : 7)
+                .frame(width: showsNames ? 10 : 6, height: showsNames ? 10 : 6)
+                .overlay(Rectangle().stroke(Color.black, lineWidth: 2))
                 .position(x: hero.x * scale, y: hero.y * scale)
         }
         .frame(width: size.width, height: size.height)
     }
 }
 
-/// A small map of the whole island in the corner; tap it to open the big one.
+/// A small map of the whole archipelago in the corner; tap it to open the big one.
 struct MiniMap: View {
     @ObservedObject var state: GameState
     private let width: CGFloat = 124
@@ -533,22 +458,19 @@ struct MiniMap: View {
                 state.open(.map)
             } label: {
                 MapCanvas(state: state, scale: scale, showsNames: false)
-                    .clipShape(RoundedRectangle(cornerRadius: 12))
-                    .overlay(RoundedRectangle(cornerRadius: 12).stroke(Palette.ink, lineWidth: 3))
+                    .padding(3)
+                    .background(Color.black)
             }
             .buttonStyle(.plain)
             if let tile = state.currentTile {
-                Text(World.label(of: tile))
-                    .font(.system(size: 12, weight: .heavy, design: .rounded))
-                    .foregroundColor(.white)
-                    .shadow(color: Palette.ink.opacity(0.8), radius: 0, x: 0, y: 1.5)
+                PixelText(World.label(of: tile), size: 11)
                     .allowsHitTesting(false)
             }
         }
     }
 }
 
-/// The big map: pinch with two fingers to zoom, drag to look around.
+/// The big map: pinch with two fingers to zoom, drag to look around, double-tap to reset.
 struct MapPanel: View {
     @ObservedObject var state: GameState
     @State private var zoom: CGFloat = 1
@@ -561,10 +483,10 @@ struct MapPanel: View {
             let fit = min(geometry.size.width / MapGeometry.size.width, geometry.size.height / MapGeometry.size.height) * 0.92
             let scale = min(6, max(1, zoom * pinch))
             ZStack {
-                Color.black.opacity(0.55).ignoresSafeArea()
+                Color.black.opacity(0.6).ignoresSafeArea()
                 MapCanvas(state: state, scale: fit, showsNames: true)
-                    .clipShape(RoundedRectangle(cornerRadius: 18))
-                    .overlay(RoundedRectangle(cornerRadius: 18).stroke(Palette.ink, lineWidth: 3))
+                    .padding(3)
+                    .background(Color.black)
                     .scaleEffect(scale)
                     .offset(x: offset.width + drag.width, y: offset.height + drag.height)
                     .gesture(
@@ -583,7 +505,7 @@ struct MapPanel: View {
                                 })
                     )
                     .onTapGesture(count: 2) {
-                        withAnimation(.spring(response: 0.3, dampingFraction: 0.8)) {
+                        withAnimation(.easeOut(duration: 0.25)) {
                             zoom = 1
                             offset = .zero
                         }
@@ -591,15 +513,7 @@ struct MapPanel: View {
                 VStack {
                     HStack {
                         Spacer()
-                        Button(action: state.closePanel) {
-                            Image(systemName: "xmark")
-                                .font(.system(size: 16, weight: .heavy))
-                                .foregroundColor(Palette.ink)
-                                .frame(width: 40, height: 40)
-                                .background(Circle().fill(Palette.cream))
-                                .overlay(Circle().stroke(Palette.ink, lineWidth: 3))
-                        }
-                        .buttonStyle(.plain)
+                        PixelButton(title: "X", width: 42, height: 40, action: state.closePanel)
                     }
                     Spacer()
                 }

@@ -3,15 +3,15 @@ import UIKit
 
 /// Builds the picture and the walkable shape of the land from whichever tiles are unlocked.
 ///
-/// Every biome is painted over the whole map ahead of time (ground_0...2.png). Here each pixel
-/// picks its biome from the unlocked tiles only, so a border between two biomes appears only once
-/// both tiles are bought. The union of the unlocked tiles is then softened with a morphological
+/// Each biome's ground is a seamless texture (ground_0...4.png). Each pixel picks its biome from
+/// the unlocked tiles only, so a border between two biomes appears only once both tiles are bought.
+/// The union of the unlocked tiles, minus the seed's lakes and bays, is softened with a morphological
 /// opening, which rounds every corner of the coast, and gets cliffs, an outline and foam.
-/// The Python mirror of this code is coast_preview() in tools/build_art.py.
 final class LandRenderer {
-    static let width = 1120
-    static let height = 1080
+    static let width = 1800
+    static let height = 1700
     static let cliffHeight = 14
+    static let textureSize = 512
 
     struct Result {
         let image: CGImage
@@ -22,32 +22,55 @@ final class LandRenderer {
     private let grounds: [[UInt8]]
     private let blend: [UInt8]
     private let tileIndex: [Int8]
+    private let water: [Bool]
     private let roundness: [Int32]
 
     private static let outline: (UInt8, UInt8, UInt8) = (52, 30, 64)
-    private static let cliffColors: [(CGFloat, CGFloat, CGFloat)] = [(196, 130, 86), (170, 112, 128), (222, 150, 90)]
 
+    /// Reads the generated World (call World.generate first).
     init() {
         let w = LandRenderer.width
         let h = LandRenderer.height
-        grounds = (0..<3).map { LandRenderer.pixels(of: "ground_\($0)", width: w, height: h) }
-        blend = LandRenderer.pixels(of: "blend", width: w, height: h)
+        let t = LandRenderer.textureSize
+        grounds = Biome.allCases.map { LandRenderer.pixels(of: "ground_\($0.rawValue)", width: t, height: t) }
+        blend = LandRenderer.pixels(of: "blend", width: t, height: t)
+        let offset = World.textureOffset
 
         var tiles = [Int8](repeating: -1, count: w * h)
+        var wet = [Bool](repeating: false, count: w * h)
         var round = [Int32](repeating: 60, count: w * h)
+        let centers = (0..<World.tileCount).map { World.center(of: $0) }
+        let lakes = World.lakes
         for y in 0..<h {
             for x in 0..<w {
+                let i = y * w + x
                 let point = LandRenderer.world(x: x, y: y)
-                for tile in 0..<World.tileCount where World.isInside(point, tile: tile, inset: 0) {
-                    tiles[y * w + x] = Int8(tile)
-                    break
+                for tile in 0..<centers.count {
+                    let c = centers[tile]
+                    guard abs(point.x - c.x) <= World.apothem, abs(point.y - c.y) <= World.radius else { continue }
+                    if World.isInside(point, tile: tile, inset: 0) {
+                        tiles[i] = Int8(tile)
+                        break
+                    }
+                }
+                if tiles[i] >= 0, !lakes.isEmpty {
+                    // Shores wobble with the border noise.
+                    let s = (((y + offset.y) & (t - 1)) * t + ((x + offset.x) & (t - 1))) * 4
+                    let wobble = 1 + 0.16 * CGFloat(Int(blend[s]) - 128) / 40
+                    for lake in lakes where abs(point.x - lake.center.x) < lake.radius * 1.4 && abs(point.y - lake.center.y) < lake.radius * 1.4 {
+                        if hypot(point.x - lake.center.x, point.y - lake.center.y) < lake.radius * wobble {
+                            wet[i] = true
+                            break
+                        }
+                    }
                 }
                 // How round the coast is here: 20-28 px, varying smoothly (in chamfer units of 1/3 px).
                 let wave = sin(Double(x) * 0.031 + 1.3) * cos(Double(y) * 0.027) + sin(Double(x + y) * 0.013)
-                round[y * w + x] = Int32((24 + wave * 2) * 3)
+                round[i] = Int32((24 + wave * 2) * 3)
             }
         }
         tileIndex = tiles
+        water = wet
         roundness = round
     }
 
@@ -114,7 +137,7 @@ final class LandRenderer {
 
         // 1. Ground that may rise: inside an unlocked tile and not a lake or bay.
         var area = [Bool](repeating: false, count: n)
-        for i in 0..<n where blend[i * 4 + 3] > 0 {
+        for i in 0..<n where !water[i] {
             let tile = Int(tileIndex[i])
             if tile >= 0, unlocked.contains(tile) { area[i] = true }
         }
@@ -129,34 +152,34 @@ final class LandRenderer {
         for i in 0..<n { land[i] = area[i] && outer[i] <= roundness[i] }
 
         // 3. Biome of every land pixel, chosen among the unlocked tiles only.
+        let t = LandRenderer.textureSize
+        let offset = World.textureOffset
+        let biomeCount = Biome.allCases.count
         let centers = unlocked.map { (point: World.center(of: $0), biome: World.tiles[$0].biome.rawValue) }
         var biome = [UInt8](repeating: 0, count: n)
+        var nearest = [CGFloat](repeating: 0, count: biomeCount)
         for y in 0..<h {
             for x in 0..<w {
                 let i = y * w + x
                 guard land[i] else { continue }
+                let s = (((y + offset.y) & (t - 1)) * t + ((x + offset.x) & (t - 1))) * 4
                 let p = LandRenderer.world(x: x, y: y)
-                let px = p.x + CGFloat(Int(blend[i * 4]) - 128)
-                let py = p.y + CGFloat(Int(blend[i * 4 + 1]) - 128)
-                var nearest = (CGFloat.greatestFiniteMagnitude, CGFloat.greatestFiniteMagnitude, CGFloat.greatestFiniteMagnitude)
+                let px = p.x + CGFloat(Int(blend[s]) - 128)
+                let py = p.y + CGFloat(Int(blend[s + 1]) - 128)
+                for b in 0..<biomeCount { nearest[b] = .greatestFiniteMagnitude }
                 for center in centers {
                     let d = hypot(px - center.point.x, py - center.point.y)
-                    switch center.biome {
-                    case 0: nearest.0 = min(nearest.0, d)
-                    case 1: nearest.1 = min(nearest.1, d)
-                    default: nearest.2 = min(nearest.2, d)
-                    }
+                    if d < nearest[center.biome] { nearest[center.biome] = d }
                 }
-                let distances = [nearest.0, nearest.1, nearest.2]
                 var first = 0
-                for b in 1..<3 where distances[b] < distances[first] { first = b }
+                for b in 1..<biomeCount where nearest[b] < nearest[first] { first = b }
                 var second = first == 0 ? 1 : 0
-                for b in 0..<3 where b != first && distances[b] < distances[second] { second = b }
+                for b in 0..<biomeCount where b != first && nearest[b] < nearest[second] { second = b }
                 var chosen = first
-                if distances[second] < .greatestFiniteMagnitude {
-                    let t = min(1, max(0, (distances[second] - distances[first]) / 80))
-                    let threshold = 0.5 * pow(1 - t, 1.3)
-                    if CGFloat(blend[i * 4 + 2]) / 255 < threshold { chosen = second }
+                if nearest[second] < .greatestFiniteMagnitude {
+                    let blendWidth = min(1, max(0, (nearest[second] - nearest[first]) / 80))
+                    let threshold = 0.5 * pow(1 - blendWidth, 1.3)
+                    if CGFloat(blend[s + 2]) / 255 < threshold { chosen = second }
                 }
                 biome[i] = UInt8(chosen)
             }
@@ -193,7 +216,8 @@ final class LandRenderer {
                 let o = i * 4
                 if land[i] {
                     let layer = grounds[Int(biome[i])]
-                    var r = CGFloat(layer[o]), g = CGFloat(layer[o + 1]), b = CGFloat(layer[o + 2])
+                    let s = (((y + offset.y) & (t - 1)) * t + ((x + offset.x) & (t - 1))) * 4
+                    var r = CGFloat(layer[s]), g = CGFloat(layer[s + 1]), b = CGFloat(layer[s + 2])
                     if y + 1 < h, land[i + w], biome[i + w] != biome[i] {
                         r *= 0.88; g *= 0.88; b *= 0.88
                     }
@@ -202,7 +226,7 @@ final class LandRenderer {
                     }
                     out[o] = UInt8(r); out[o + 1] = UInt8(g); out[o + 2] = UInt8(b); out[o + 3] = 255
                 } else if cliffDepth[i] > 0 {
-                    let base = LandRenderer.cliffColors[Int(biome[i])]
+                    let base = (Biome(rawValue: Int(biome[i])) ?? .meadow).cliff
                     let depth = cliffDepth[i]
                     var factor: CGFloat = depth <= 2 ? 1.18 : (CGFloat(depth) > CGFloat(LandRenderer.cliffHeight) * 0.55 ? 0.82 : 1)
                     if depth > 4, depth < LandRenderer.cliffHeight - 2, (x * 7 + y * 13) % 41 == 0 { factor = 0.7 }

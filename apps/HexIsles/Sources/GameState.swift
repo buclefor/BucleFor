@@ -39,8 +39,60 @@ final class GameState: ObservableObject {
     @Published var heroPosition = CGPoint.zero
     @Published var currentTile: Int? = 0
 
+    @Published var effectsMuted = SoundBank.shared.effectsMuted
+    @Published var musicMuted = SoundBank.shared.musicMuted
+    /// A short line shown over the game for a moment, like a hint about a pickaxe that is too weak.
+    @Published var toast: String?
+
     /// Set by the scene; called when the player taps Unlock.
     var onUnlock: ((Int) -> Void)?
+    /// Set by the game session: saves right away (after buying land, or when quitting).
+    var onSave: (() -> Void)?
+    /// Set by the game session: saves and goes back to the title screen.
+    var onQuit: (() -> Void)?
+
+    init(save: SaveGame) {
+        hearts = max(1, min(maxHearts, save.hearts))
+        for (key, value) in save.inventory {
+            if let item = ItemKind(rawValue: key) { inventory[item] = value }
+        }
+        for (key, value) in save.tools {
+            if let tool = Tool(rawValue: key) { toolLevels[tool] = min(max(value, 1), Tool.maxLevel) }
+        }
+        unlockedTiles = Set(save.unlocked.filter { $0 >= 0 && $0 < World.tileCount }).union([0])
+        heroPosition = CGPoint(x: save.heroX, y: save.heroY)
+    }
+
+    /// Copies the progress into a save.
+    func write(into save: inout SaveGame) {
+        save.hearts = hearts
+        save.inventory = Dictionary(uniqueKeysWithValues: inventory.map { ($0.key.rawValue, $0.value) })
+        save.tools = Dictionary(uniqueKeysWithValues: toolLevels.map { ($0.key.rawValue, $0.value) })
+        save.unlocked = unlockedTiles.sorted()
+        save.heroX = Double(heroPosition.x)
+        save.heroY = Double(heroPosition.y)
+        save.updated = Date()
+    }
+
+    func toggleEffects() {
+        SoundBank.shared.effectsMuted.toggle()
+        effectsMuted = SoundBank.shared.effectsMuted
+        SoundBank.shared.play(.open, pitchJitter: 0)
+    }
+
+    func toggleMusic() {
+        SoundBank.shared.musicMuted.toggle()
+        musicMuted = SoundBank.shared.musicMuted
+        SoundBank.shared.play(.open, pitchJitter: 0)
+    }
+
+    func show(_ message: String) {
+        toast = message
+        let shown = message
+        DispatchQueue.main.asyncAfter(deadline: .now() + 1.8) { [weak self] in
+            if self?.toast == shown { self?.toast = nil }
+        }
+    }
 
     func count(_ item: ItemKind) -> Int { inventory[item] ?? 0 }
     func level(of tool: Tool) -> Int { toolLevels[tool] ?? 1 }

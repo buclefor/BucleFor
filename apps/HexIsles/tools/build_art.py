@@ -32,10 +32,13 @@ class Canvas:
     def __init__(self, width, height):
         self.w, self.h = width, height
         self.px = np.zeros((height, width, 4), np.uint8)
+        self.ids = np.zeros((height, width), np.int8)   # which body part painted each pixel
+        self.part = 0
         self.yy, self.xx = np.mgrid[0:height, 0:width] + 0.5
 
     def fill(self, mask, color, alpha=255):
         self.px[mask] = (*color, alpha)
+        self.ids[mask] = self.part
 
     def ellipse_mask(self, cx, cy, rx, ry):
         return ((self.xx - cx) / rx) ** 2 + ((self.yy - cy) / ry) ** 2 <= 1
@@ -63,15 +66,18 @@ class Canvas:
 
     def rect(self, x0, y0, x1, y1, color):
         self.px[y0:y1, x0:x1] = (*color, 255)
+        self.ids[y0:y1, x0:x1] = self.part
 
     def dot(self, x, y, color):
         if 0 <= x < self.w and 0 <= y < self.h:
             self.px[y, x] = (*color, 255)
+            self.ids[y, x] = self.part
 
     def outline(self, color=OUTLINE):
         solid = self.px[..., 3] > 0
         ring = ndimage.binary_dilation(solid, structure=[[0, 1, 0], [1, 1, 1], [0, 1, 0]]) & ~solid
         self.px[ring] = (*color, 255)
+        self.ids[ring] = 0
         return self
 
     def image(self):
@@ -95,175 +101,62 @@ def sheet(frames):
 
 # MARK: - World terrain
 
-# Geometry shared with the game (see World.swift).
+# Geometry shared with the game (see World.swift). The layout of the land is generated in the
+# game from each save's seed; here we only paint ground textures that tile seamlessly.
 RADIUS = 200                      # circumradius of one hexagonal land tile
-SPACING = math.sqrt(3) * RADIUS   # tiles touch edge to edge, no water between them
-CLIFF = 14                        # height of the cliff face along open coasts
-MAP_W, MAP_H = 1120, 1080         # the whole archipelago; world (0, 0) is the image centre
+TEXTURE = 512                     # ground and blend textures repeat every 512 pixels
 
-# Water that stays water inside the tiles: ponds, lakes and bays (world x, y, radius).
-STATIC_WATER = [
-    (-112, -92, 20),
-    (384, 44, 38),
-    (296, 356, 72),
-    (-206, 322, 32), (-128, 368, 17),
-    (-478, -20, 72),
-    (-150, -322, 42),
-    (268, -388, 72),
-]
-BIOME_CELL = 4                    # resolution of the exported biome map
-
-# 0 = meadow, 1 = blossom, 2 = desert. The home tile is 0, then six around it counter-clockwise from east.
-TILE_BIOME = [0, 0, 1, 1, 2, 2, 0]
+# Order matches the Biome enum in World.swift.
 BIOMES = [
-    dict(top=(124, 214, 96), cliff=(196, 130, 86), tuft=(92, 176, 80), deco=[(255, 255, 255), (255, 214, 92), (255, 150, 186)]),
-    dict(top=(228, 176, 192), cliff=(170, 112, 128), tuft=(204, 146, 166), deco=[(255, 250, 250), (246, 120, 160), (190, 120, 200)]),
-    dict(top=(248, 214, 132), cliff=(222, 150, 90), tuft=(226, 186, 106), deco=[(232, 170, 96), (255, 238, 180), (200, 150, 100)]),
+    dict(name="meadow", top=(124, 214, 96), tuft=(92, 176, 80), deco=[(255, 255, 255), (255, 214, 92), (255, 150, 186)]),
+    dict(name="forest", top=(78, 164, 92), tuft=(56, 132, 76), deco=[(170, 120, 80), (230, 230, 200), (120, 190, 110)]),
+    dict(name="blossom", top=(228, 176, 192), tuft=(204, 146, 166), deco=[(255, 250, 250), (246, 120, 160), (190, 120, 200)]),
+    dict(name="desert", top=(248, 214, 132), tuft=(226, 186, 106), deco=[(232, 170, 96), (255, 238, 180), (200, 150, 100)]),
+    dict(name="snow", top=(234, 242, 252), tuft=(204, 220, 240), deco=[(170, 210, 250), (255, 255, 255), (190, 196, 220)]),
 ]
 
 
-def tile_center(index):
-    if index == 0:
-        return 0.0, 0.0
-    angle = math.radians(60 * (index - 1))
-    return math.cos(angle) * SPACING, math.sin(angle) * SPACING
+def wrap_noise(sigma, rng, size=TEXTURE):
+    """Smooth noise that tiles seamlessly, normalised to zero mean and unit spread."""
+    field = ndimage.gaussian_filter(rng.random((size, size)), sigma, mode="wrap")
+    return (field - field.mean()) / field.std()
+
+
+def ground_texture(spec, rng):
+    """A seamless patch of one biome's ground: soft patches, grass tufts and little flowers or pebbles."""
+    rgb = np.zeros((TEXTURE, TEXTURE, 3), np.uint8)
+    rgb[:] = spec["top"]
+    patches = wrap_noise(26, rng) + wrap_noise(10, rng) * 0.35
+    rgb[patches > 0.85] = shade(spec["top"], 1.08)
+    rgb[patches < -0.95] = shade(spec["top"], 0.93)
+    count = TEXTURE * TEXTURE
+    for _ in range(count // 150):
+        x, y = rng.integers(0, TEXTURE, 2)
+        for dx, dy in ((0, 0), (-1, -1), (1, -1)):
+            rgb[(y + dy) % TEXTURE, (x + dx) % TEXTURE] = spec["tuft"]
+    for _ in range(count // 500):
+        x, y = rng.integers(0, TEXTURE, 2)
+        color = spec["deco"][rng.integers(0, 3)]
+        rgb[y, x] = color
+        rgb[y, (x + 1) % TEXTURE] = shade(color, 0.85)
+    return Image.fromarray(rgb, "RGB")
+
+
+def blend_texture(rng):
+    """Seamless data for biome borders: R, G = border wobble (+128), B = clumpy threshold, A unused."""
+    px = np.zeros((TEXTURE, TEXTURE, 4), np.uint8)
+    px[..., 0] = np.clip(np.round(wrap_noise(70, rng) * 40), -127, 127) + 128
+    px[..., 1] = np.clip(np.round(wrap_noise(70, rng) * 40), -127, 127) + 128
+    # Clumps instead of a regular dither, so patches of one ground creep into the other.
+    clumps = ndimage.gaussian_filter(rng.random((TEXTURE, TEXTURE)), 2.2, mode="wrap")
+    px[..., 2] = np.round(np.argsort(np.argsort(clumps.ravel())).reshape(clumps.shape) / clumps.size * 255)
+    px[..., 3] = 255
+    return Image.fromarray(px, "RGBA")
 
 
 def inside_hex(dx, dy, radius=RADIUS):
     ax, ay = np.abs(dx), np.abs(dy)
     return (ax <= radius * math.sqrt(3) / 2) & (ay + ax / math.sqrt(3) <= radius)
-
-
-def smooth_noise(shape, sigma, rng):
-    """Cheap smooth noise: blur random values at quarter size, then scale back up."""
-    small = ndimage.gaussian_filter(rng.random((shape[0] // 4 + 1, shape[1] // 4 + 1)), sigma / 4)
-    small = (small - small.mean()) / small.std()
-    return ndimage.zoom(small, 4, order=1)[: shape[0], : shape[1]]
-
-
-def disk(r):
-    y, x = np.mgrid[-r:r + 1, -r:r + 1]
-    return x * x + y * y <= r * r + 0.5
-
-
-WARP = 40          # how far biome borders wander from the tile edges, in pixels
-BLEND = 80         # width of the patchy band where two biomes meet
-
-
-def paint_world():
-    """Paint every biome over the whole map, plus the data that blends them.
-
-    The game decides which biome shows at each pixel only from the tiles that are unlocked
-    (see LandRenderer.swift), so a biome border appears only once both of its tiles are bought.
-    """
-    rng = np.random.default_rng(42)
-    yy, xx = np.mgrid[0:MAP_H, 0:MAP_W]
-    wx = xx + 0.5 - MAP_W / 2
-    wy = MAP_H / 2 - (yy + 0.5)
-
-    tile = np.full((MAP_H, MAP_W), -1, np.int8)
-    for index in range(7):
-        cx, cy = tile_center(index)
-        tile[inside_hex(wx - cx, wy - cy)] = index
-
-    warp_x = np.clip(smooth_noise(tile.shape, 70, rng) * WARP, -127, 127)
-    warp_y = np.clip(smooth_noise(tile.shape, 70, rng) * WARP, -127, 127)
-    # Clumpy noise instead of a regular dither, so patches of one ground creep into the other.
-    clumps = ndimage.gaussian_filter(rng.random(tile.shape), 2.2)
-    clumps = (np.argsort(np.argsort(clumps.ravel())) / clumps.size).reshape(tile.shape)
-
-    patches = smooth_noise(tile.shape, 26, rng)
-    fine = smooth_noise(tile.shape, 10, rng)
-    land = tile >= 0
-    ys, xs = np.nonzero(land)
-    tufts = rng.choice(len(ys), size=len(ys) // 150, replace=False)
-    decos = rng.choice(len(ys), size=len(ys) // 500, replace=False)
-    deco_pick = rng.integers(0, 3, size=len(decos))
-    layers = []
-    for spec in BIOMES:
-        rgb = np.zeros((MAP_H, MAP_W, 3), np.uint8)
-        rgb[:] = spec["top"]
-        rgb[patches + fine * 0.35 > 0.85] = shade(spec["top"], 1.08)
-        rgb[patches + fine * 0.35 < -0.95] = shade(spec["top"], 0.93)
-        for i in tufts:
-            x, y = xs[i], ys[i]
-            for dx, dy in ((0, 0), (-1, -1), (1, -1)):
-                if 0 <= x + dx < MAP_W and 0 <= y + dy < MAP_H:
-                    rgb[y + dy, x + dx] = spec["tuft"]
-        for k, i in enumerate(decos):
-            x, y = xs[i], ys[i]
-            color = spec["deco"][deco_pick[k]]
-            rgb[y, x] = color
-            if x + 1 < MAP_W:
-                rgb[y, x + 1] = shade(color, 0.85)
-        layers.append(rgb)
-
-    # Ponds, lakes and bays with wobbly shores.
-    water = np.zeros(tile.shape, bool)
-    wobble = smooth_noise(tile.shape, 14, rng)
-    for x, y, r in STATIC_WATER:
-        water |= np.hypot(wx - x, wy - y) < r * (1 + 0.16 * wobble)
-    return dict(tile=tile, warp_x=warp_x, warp_y=warp_y, clumps=clumps, layers=layers, water=water, wx=wx, wy=wy)
-
-
-def compose(world, unlocked):
-    """Pick the ground of each pixel from the unlocked tiles only (mirrors LandRenderer.swift)."""
-    px, py = world["wx"] + np.round(world["warp_x"]), world["wy"] + np.round(world["warp_y"])
-    distance = np.full((3,) + px.shape, 1e9)
-    for index in unlocked:
-        cx, cy = tile_center(index)
-        b = TILE_BIOME[index]
-        distance[b] = np.minimum(distance[b], np.hypot(px - cx, py - cy))
-    order = np.argsort(distance, axis=0)
-    first, second = order[0], order[1]
-    d1 = np.take_along_axis(distance, order[0:1], 0)[0]
-    d2 = np.take_along_axis(distance, order[1:2], 0)[0]
-    t = np.clip((d2 - d1) / BLEND, 0, 1)
-    clumps = np.round(world["clumps"] * 255) / 255
-    biome = np.where(clumps < 0.5 * (1 - t) ** 1.3, second, first)
-    rgb = np.zeros(px.shape + (3,), np.uint8)
-    for b in range(3):
-        rgb[biome == b] = world["layers"][b][biome == b]
-    lip = biome != np.roll(biome, -1, axis=0)
-    rgb[lip] = (rgb[lip] * 0.88).astype(np.uint8)
-    return biome, rgb
-
-
-def coast_preview(world, unlocked):
-    """Mirror of the game's LandRenderer: soft, rounded coasts around whichever tiles are unlocked."""
-    tile, water = world["tile"], world["water"]
-    biome, rgb = compose(world, unlocked)
-    union = np.isin(tile, list(unlocked)) & ~water
-    rng = np.random.default_rng(9)
-    radius = 20 + 8 * (smooth_noise(tile.shape, 20, rng) * 0.5 + 0.5).clip(0, 1)
-    inner = ndimage.distance_transform_edt(union)
-    core = inner > radius
-    land = ndimage.distance_transform_edt(~core) <= radius
-    out = np.zeros(tile.shape + (4,), np.uint8)
-    yy = np.arange(tile.shape[0])[:, None]
-    depth = np.zeros(tile.shape, np.int16)
-    run = np.full(tile.shape[1], CLIFF + 1, np.int16)
-    side = np.zeros(tile.shape, bool)
-    for y in range(tile.shape[0]):
-        run = np.where(land[y], 0, run + 1)
-        side[y] = (~land[y]) & (run <= CLIFF) & (y > 0)
-        depth[y] = run
-    solid = land | side
-    foam = (ndimage.distance_transform_edt(~solid) <= 6) & ~solid
-    out[foam] = (255, 255, 255, 110)
-    for b, spec in enumerate(BIOMES):
-        here = side & (biome == b)
-        out[here, :3] = spec["cliff"]
-        out[here & (depth > CLIFF * 0.55), :3] = shade(spec["cliff"], 0.82)
-        out[here & (depth <= 2), :3] = shade(spec["cliff"], 1.18)
-    out[side, 3] = 255
-    ring = ndimage.binary_dilation(solid, structure=[[0, 1, 0], [1, 1, 1], [0, 1, 0]]) & ~solid
-    out[ring] = (*OUTLINE, 255)
-    out[land, :3] = rgb[land]
-    out[land, 3] = 255
-    rim = land & ~np.roll(land, 2, axis=0)
-    out[rim, :3] = np.clip(out[rim, :3].astype(int) * 1.12 + 10, 0, 255).astype(np.uint8)
-    return Image.fromarray(out, "RGBA")
 
 
 def ghost_tile():
@@ -351,11 +244,23 @@ def tool_icon(kind, level):
     return c.outline(CHAR_OUTLINE)
 
 
-def person_frame(direction, look, step=None, idle=0, attack=None):
+# Layers of a customisable character. Tinted layers are painted in light grey and coloured in the game.
+LAYERS = ["fixed", "skin", "hair", "hood", "tunic", "pants", "boots"]
+GREY = (234, 234, 234)
+TEMPLATE = dict(
+    skin=GREY, hair=GREY, hood=GREY, tunic=GREY, pants=GREY, boot=GREY,
+    belt=(62, 40, 30), buckle=(240, 196, 96), sheath=(78, 50, 36), hilt=(220, 200, 150), eye=(36, 26, 30),
+    cape=True, sheathed=True,
+)
+
+
+def person_frame(direction, look, step=None, idle=0, attack=None, female=False, include_tool=True):
     """One frame of a person facing direction*45 degrees (0 = towards the camera, 2 = right).
 
     `attack` is (tool, level, phase) with phase 0 = wind-up, 1 = mid swing, 2 = strike. The swing
-    always ends pointing exactly where the hero faces, so a downward blow really goes down.
+    always ends pointing exactly where the person faces, so a downward blow really goes down.
+    Every pixel remembers which body part painted it (canvas.ids), so the frame can be split into
+    layers that the game tints with the player's chosen colours.
     """
     phi = direction * math.pi / 4
     fx, fz = math.sin(phi), math.cos(phi)          # facing: screen right, towards the viewer
@@ -369,6 +274,7 @@ def person_frame(direction, look, step=None, idle=0, attack=None):
     if attack is not None and attack[2] == 2:
         lean = (fx * 1.2, fz * 0.6)
     bx, by = cx + lean[0], bob + lean[1]
+    shoulders = 4.4 if female else 5.0
 
     # Screen direction of the facing (y grows downward, toward the viewer).
     face_angle = math.atan2(fz * 0.75, fx)
@@ -384,6 +290,7 @@ def person_frame(direction, look, step=None, idle=0, attack=None):
         if abs(fx) < 0.3:
             # Straight up or down: swing with the right hand so the tool is not hidden by the body.
             grip = (grip[0] + px * 3.5, grip[1])
+    c.grip, c.tool_angle = grip, tool_angle
 
     parts = []
     for side in (-1, 1):
@@ -392,7 +299,7 @@ def person_frame(direction, look, step=None, idle=0, attack=None):
         foot = (cx + side * 2.3 * px + s * fx, FEET_Y - 1.5 + (side * 2.3 * pz + s * fz) * 0.45 - (1 if walking and s < 0 else 0))
         depth = side * 2.3 * pz + s * fz
         parts.append((depth - 0.4, "leg", hip, foot))
-        shoulder = (bx + side * 5.0 * px, 19.5 + by + side * pz * 0.6)
+        shoulder = (bx + side * shoulders * px, 19.5 + by + side * pz * 0.6)
         if grip is not None:
             hand = grip
         else:
@@ -405,50 +312,69 @@ def person_frame(direction, look, step=None, idle=0, attack=None):
         hip = (bx - 4.4 * px, 26.5 + by)
         parts.append((-4.4 * pz - 0.2, "sheath", hip, None))
     tool_behind = attack is not None and math.sin(tool_angle) < -0.2 and fz < 0.2
-    if attack is not None:
+    if attack is not None and include_tool:
         parts.append((-9 if tool_behind else 9, "tool", grip, None))
     parts.sort(key=lambda p: p[0])
 
     for _, kind, a, b in parts:
         if kind == "leg":
+            c.part = 5
             thick_line(c, a, (b[0], b[1] - 1), 2.6, look["pants"])
+            c.part = 6
             c.ball(b[0] + fx * 0.6, b[1], 2.0, 1.4, look["boot"], highlight=False)
         elif kind == "arm":
+            c.part = 4
             thick_line(c, a, b, 2.3, look["tunic"])
+            c.part = 1
             c.ball(b[0], b[1], 1.2, 1.2, look["skin"], highlight=False)
         elif kind == "torso":
             x, y = a
-            body = c.ball(x, y, 4.8, 5.4, look["tunic"], light=1.15, dark=0.8)
+            c.part = 4
+            if female:
+                # A tunic that flares into a short skirt.
+                c.poly([(x - 4.2, y + 2), (x + 4.2, y + 2), (x + 5.6, y + 7.5), (x - 5.6, y + 7.5)], shade(look["tunic"], 0.85))
+            body = c.ball(x, y, 4.4 if female else 4.8, 5.4, look["tunic"], light=1.15, dark=0.8)
             c.fill(body & (c.yy > y + 4.2), shade(look["tunic"], 0.7))
+            c.part = 0
             c.fill(body & (np.abs(c.yy - (y + 3.0)) < 0.75), look["belt"])
             if fz > -0.2:
-                bxk = int(round(x + fx * 3.2))
-                c.dot(bxk, int(round(y + 3)), look["buckle"])
+                c.dot(int(round(x + fx * 3.2)), int(round(y + 3)), look["buckle"])
             # Shoulder mantle of the hood.
-            mantle = c.ellipse_mask(x, y - 4.2, 5.6, 2.4)
+            c.part = 3
+            mantle = c.ellipse_mask(x, y - 4.2, shoulders + 0.6, 2.4)
             c.fill(mantle, look["hood"])
             c.fill(mantle & (c.yy > y - 3.4), shade(look["hood"], 0.8))
         elif kind == "cape":
             x, y = a
+            c.part = 3
             spread = 1.0 - 0.35 * abs(fx)
             pts = [(x - 5 * spread, y), (x + 5 * spread, y), (x + 6.5 * spread - fx * 1.5, y + 12), (x - 6.5 * spread - fx * 1.5, y + 12)]
             c.poly(pts, shade(look["hood"], 0.85))
             c.poly([(x, y), (x + 5 * spread, y), (x + 6.5 * spread - fx * 1.5, y + 12), (x + 1 - fx * 1.5, y + 12)], shade(look["hood"], 0.72))
         elif kind == "sheath":
             x, y = a
+            c.part = 0
             back = (x - fx * 4.5, y + 6.5 - fz * 1.5)
             thick_line(c, (x, y), back, 2.0, look["sheath"])
             c.dot(int(round(back[0])), int(round(back[1])), look["buckle"])
-            if look["sheathed"] and not (attack is not None and attack[0] == "sword"):
+            if look["sheathed"] and attack is None:
                 hilt = (x + fx * 2.5, y - 2.5 + fz * 0.5)
                 thick_line(c, (x, y), hilt, 1.4, look["hilt"])
                 thick_line(c, (x - 1.5 * px, y - 0.5), (x + 1.5 * px, y + 0.5), 1.0, (200, 160, 70))
         elif kind == "tool":
+            c.part = 0
             draw_tool(c, attack[0], attack[1], a, tool_angle)
 
     # Head inside a hood: the face shows only where it looks toward its facing.
     hx, hy = bx, 12.5 + by
     rx, ry = 5.3, 5.1
+    if female and fz < 0.9:
+        # A long braid falls from under the hood at the back.
+        c.part = 2
+        braid_x = hx - fx * 3.5
+        for k in range(5):
+            c.ball(braid_x - fx * 0.4 * k, hy + 3 + k * 1.8, 1.4, 1.1, look["hair"], highlight=False)
+    c.part = 3
     hood = c.ellipse_mask(hx - fx * 0.6, hy - 0.6, rx + 1.3, ry + 1.2)
     c.fill(hood, look["hood"])
     c.fill(hood & ((c.xx - hx) * 0.55 + (c.yy - hy) * 0.85 > 3.2), shade(look["hood"], 0.78))
@@ -464,50 +390,81 @@ def person_frame(direction, look, step=None, idle=0, attack=None):
     toward = nx * fx + nz * fz
     lateral = nx * px + nz * pz
     face = head & (toward > 0.3) & (ny > -0.5) & (np.abs(lateral) < 0.7)
+    c.part = 1
     c.fill(face, look["skin"])
     c.fill(face & ((nx * 0.6 + ny * 0.8) > 0.45), shade(look["skin"], 0.86))
+    c.part = 2
     c.fill(face & (ny < -0.22), look["hair"])
+    if female:
+        # Locks of hair framing the face.
+        c.fill(face & (np.abs(lateral) > 0.48) & (ny < 0.5), look["hair"])
     c.outline(CHAR_OUTLINE)
 
+    c.part = 0
     for offset in (-0.38, 0.38):
         a = phi + offset
         if math.cos(a) > 0.35:
             ex = int(round(hx - 0.5 + rx * 0.7 * math.sin(a)))
             ey = int(round(hy + 0.3))
             c.rect(ex, ey, ex + 1, ey + 2, look["eye"])
-    if attack is not None and attack[2] == 2:
-        # A faint swoosh along the path of the blow.
-        tool, level, phase = attack
-        sign = -1 if fx > 0.2 or (abs(fx) <= 0.2 and fz > 0) else 1
-        for k in range(10):
-            a = face_angle + sign * 1.3 * (1 - k / 10)
-            r = 12.5
-            x, y = grip[0] + math.cos(a) * r, grip[1] + math.sin(a) * r
-            if 0 <= x < FRAME and 0 <= y < FRAME and c.px[int(y), int(x), 3] == 0:
-                c.px[int(y), int(x)] = (255, 255, 255, 90 + k * 12)
+            if female:
+                c.dot(ex + (1 if math.sin(a) > 0 else -1), ey, look["eye"])
     return c
 
 
-def person_sheet(look):
-    """8 rows (directions), columns: idle 0-1, walk 2-5."""
-    result = Image.new("RGBA", (FRAME * 6, FRAME * 8))
-    for direction in range(8):
-        frames = [person_frame(direction, look, idle=0), person_frame(direction, look, idle=1)]
-        frames += [person_frame(direction, look, step=s) for s in range(4)]
-        result.paste(sheet(frames), (0, direction * FRAME))
+def layered_sheet(frames_for):
+    """Split frames into one sheet per layer. `frames_for(direction)` returns that row's frames."""
+    rows = [frames_for(d) for d in range(8)]
+    columns = len(rows[0])
+    sheets = {name: np.zeros((FRAME * 8, FRAME * columns, 4), np.uint8) for name in LAYERS}
+    for r, frames in enumerate(rows):
+        for col, frame in enumerate(frames):
+            for index, name in enumerate(LAYERS):
+                mask = (frame.ids == index) & (frame.px[..., 3] > 0)
+                block = sheets[name][r * FRAME:(r + 1) * FRAME, col * FRAME:(col + 1) * FRAME]
+                block[mask] = frame.px[mask]
+    return {name: Image.fromarray(px, "RGBA") for name, px in sheets.items()}
+
+
+TOOLS = ["pickaxe", "axe", "sword"]
+
+
+def character_sheets(female):
+    """Walk sheet (8 rows, idle 0-1 and walk 2-5) and attack atlas (8 rows; 3 swing phases for each tool and level)."""
+    walk = layered_sheet(lambda d: [person_frame(d, TEMPLATE, idle=0, female=female), person_frame(d, TEMPLATE, idle=1, female=female)]
+                         + [person_frame(d, TEMPLATE, step=s, female=female) for s in range(4)])
+    attack = layered_sheet(lambda d: [person_frame(d, TEMPLATE, attack=(t, l, p), female=female)
+                                      for t in TOOLS for l in range(3) for p in range(3)])
+    return walk, attack
+
+
+def slash_sheet():
+    """A bright crescent beam that sweeps in front of the hero when the sword strikes."""
+    result = Image.new("RGBA", (FRAME * 2 * 3, FRAME * 2 * 8))
+    size = FRAME * 2
+    for d in range(8):
+        phi = d * math.pi / 4
+        fx, fz = math.sin(phi), math.cos(phi)
+        face = math.atan2(fz * 0.75, fx)
+        for p in range(3):
+            c = Canvas(size, size)
+            cx, cy = size / 2, size / 2 - 2
+            ang = np.arctan2(c.yy - cy, c.xx - cx)
+            dist = np.hypot(c.xx - cx, (c.yy - cy) / 0.8)
+            delta = np.angle(np.exp(1j * (ang - face)))
+            spread = [0.6, 1.1, 1.3][p]
+            radius = [17, 22, 26][p]
+            width = [4, 6, 3.5][p]
+            band = (np.abs(delta) < spread) & (np.abs(dist - radius) < width * (1 - np.abs(delta) / spread) + 0.6)
+            core = band & (np.abs(dist - radius) < width * 0.45 * (1 - np.abs(delta) / spread) + 0.3)
+            alpha = [210, 230, 150][p]
+            c.px[band] = (120, 230, 255, alpha)
+            c.px[core] = (255, 255, 255, min(255, alpha + 25))
+            result.paste(c.image(), (p * size, d * size))
     return result
 
 
-def attack_sheet(tool, level):
-    """8 rows (directions), 3 columns: wind-up, mid swing, strike."""
-    result = Image.new("RGBA", (FRAME * 3, FRAME * 8))
-    for direction in range(8):
-        frames = [person_frame(direction, ADVENTURER, attack=(tool, level, phase)) for phase in range(3)]
-        result.paste(sheet(frames), (0, direction * FRAME))
-    return result
-
-
-def rock(color, big=True, speck=None, seed=0):
+def rock(color, big=True, speck=None, seed=0, cap=False):
     """A chunky faceted boulder with a flat base: a lit top face, a shaded front and a crack or two."""
     rng = np.random.default_rng(seed)
     w, h = (30, 24) if big else (18, 14)
@@ -536,8 +493,12 @@ def rock(color, big=True, speck=None, seed=0):
         c.dot(int(x), int(y), shade(color, 0.62))
         x += rng.choice([-1, 0, 1])
         y += 1
+    if cap:
+        snow = c.polygon_mask(top_poly) & body & (c.yy < ridge_y - ry * 0.05)
+        c.fill(snow, (244, 248, 255))
+        c.fill(snow & (c.xx > cx + rx * 0.2), (210, 224, 246))
     if speck:
-        for _ in range(5 if big else 2):
+        for _ in range(7 if big else 2):
             sx, sy = rng.uniform(cx - rx * 0.7, cx + rx * 0.6), rng.uniform(base - ry * 0.8, base - 2)
             if body[int(sy), int(sx)]:
                 c.rect(int(sx), int(sy), int(sx) + 2, int(sy) + 2, speck)
@@ -646,32 +607,92 @@ def slime_frame(color, step):
 # MARK: - Resources
 
 
-def tree(leaf, blossom=None):
-    c = Canvas(28, 34)
-    c.rect(12, 20, 17, 31, (150, 96, 64))
-    c.rect(12, 20, 14, 31, (180, 120, 80))
-    c.ball(14, 31, 4, 1.6, (130, 82, 56), highlight=False)
-    for x, y, r in [(9, 16, 6.5), (19, 16, 6.5), (14, 11, 8.5), (14, 18, 7)]:
-        c.ball(x, y, r, r * 0.92, leaf, light=1.18)
+TRUNK = (150, 96, 64)
+
+
+def trunk(c, x, top, bottom, width, color=TRUNK):
+    c.rect(int(x - width / 2), top, int(x + width / 2), bottom, color)
+    c.rect(int(x - width / 2), top, int(x - width / 2) + 2, bottom, shade(color, 1.2))
+    c.rect(int(x + width / 2) - 1, top, int(x + width / 2), bottom, shade(color, 0.8))
+    c.ball(x, bottom, width * 0.75, 1.8, shade(color, 0.85), highlight=False)
+
+
+def oak(leaf=(104, 196, 86), blossom=None, seed=0):
+    """A big leafy tree: a thick trunk under a cloud of round leaf clumps."""
+    rng = np.random.default_rng(seed)
+    c = Canvas(44, 54)
+    trunk(c, 22, 30, 51, 7)
+    c.poly([(18, 46), (14, 51), (19, 50)], shade(TRUNK, 0.85))
+    c.poly([(26, 46), (30, 51), (25, 50)], shade(TRUNK, 0.85))
+    clumps = [(12, 26, 9), (32, 26, 9), (22, 30, 9), (16, 16, 10), (29, 15, 10), (22, 9, 9)]
+    for x, y, r in clumps:
+        c.ball(x + rng.uniform(-1, 1), y, r, r * 0.9, leaf, light=1.16, dark=0.8)
+    for _ in range(14):
+        x, y = rng.uniform(8, 36), rng.uniform(6, 32)
+        if c.px[int(y), int(x), 3]:
+            c.dot(int(x), int(y), shade(leaf, 1.25))
     if blossom:
-        for x, y in [(9, 13), (17, 8), (20, 15), (12, 19), (15, 14)]:
-            c.dot(x, y, blossom)
-            c.dot(x + 1, y, shade(blossom, 1.2))
+        for _ in range(26):
+            x, y = rng.uniform(6, 38), rng.uniform(4, 34)
+            if c.px[int(y), int(x), 3]:
+                c.dot(int(x), int(y), blossom)
+                c.dot(int(x) + 1, int(y), shade(blossom, 0.9))
+    return c.outline()
+
+
+def pine(leaf=(52, 132, 84), snow=False, seed=0):
+    """A tall pine of stacked, drooping tiers; snowy ones get white caps."""
+    c = Canvas(40, 58)
+    trunk(c, 20, 44, 55, 5, (130, 84, 58))
+    tiers = [(44, 17), (35, 14.5), (26, 12), (17, 9)]
+    for i, (base, half) in enumerate(tiers):
+        top = base - 15
+        c.poly([(20, top), (20 + half, base), (20 + half * 0.4, base - 2), (20, base + 1), (20 - half * 0.4, base - 2), (20 - half, base)], leaf)
+        c.poly([(20, top), (20 + half, base), (20 + half * 0.4, base - 2), (20, base + 1)], shade(leaf, 0.78))
+        c.poly([(20, top + 2), (20 - half * 0.6, base - 3), (20 - half * 0.3, base - 4)], shade(leaf, 1.2))
+        if snow:
+            c.poly([(20, top), (20 + half * 0.55, top + 8), (20 + half * 0.2, top + 7), (20, top + 9), (20 - half * 0.25, top + 7), (20 - half * 0.55, top + 8)], (246, 250, 255))
+            c.poly([(20, top), (20 + half * 0.55, top + 8), (20 + half * 0.2, top + 7), (20, top + 9)], (206, 222, 246))
+    return c.outline()
+
+
+def palm(seed=0):
+    """A desert palm: a bending ringed trunk and drooping fronds with coconuts."""
+    c = Canvas(46, 56)
+    for k in range(13):
+        t = k / 12
+        x = 22 + math.sin(t * 2.2) * 6 - 2
+        y = 53 - t * 34
+        c.ball(x, y, 3.2, 2.2, (180, 128, 80) if k % 2 else (156, 108, 68), highlight=False)
+    top = (25.5, 18)
+    frond = (78, 172, 92)
+    for angle in (-2.9, -2.2, -1.5, -0.8, -0.2, 0.5):
+        pts = []
+        for k in range(9):
+            t = k / 8
+            r = t * 17
+            droop = t * t * 9
+            pts.append((top[0] + math.cos(angle) * r, top[1] + math.sin(angle) * r * 0.55 + droop))
+        for (x0, y0), (x1, y1) in zip(pts, pts[1:]):
+            thick_line(c, (x0, y0), (x1, y1), 3.4, frond)
+            thick_line(c, (x0, y0 - 0.8), (x1, y1 - 0.8), 1.2, shade(frond, 1.22))
+    for dx in (-2, 1.5):
+        c.ball(top[0] + dx, top[1] + 3, 2, 2, (130, 86, 50), highlight=False)
     return c.outline()
 
 
 def cactus():
-    c = Canvas(22, 30)
+    c = Canvas(24, 36)
     green = (90, 190, 110)
-    c.ball(11, 16, 4.2, 12, green, light=1.2)
-    c.ball(5, 14, 2.4, 4.5, green)
-    c.ball(17, 11, 2.4, 4.5, green)
-    c.rect(6, 17, 9, 19, green)
-    c.rect(14, 14, 16, 16, green)
-    for y in (8, 14, 20):
-        c.dot(10, y, shade(green, 0.7))
-        c.dot(12, y + 3, shade(green, 0.7))
-    c.ball(11, 4.5, 2.6, 2, (255, 120, 170))
+    c.ball(12, 20, 4.6, 14, green, light=1.2)
+    c.ball(5, 18, 2.6, 5, green)
+    c.ball(19, 14, 2.6, 5, green)
+    c.rect(6, 21, 9, 23, green)
+    c.rect(15, 17, 17, 19, green)
+    for y in (10, 17, 24):
+        c.dot(11, y, shade(green, 0.7))
+        c.dot(13, y + 3, shade(green, 0.7))
+    c.ball(12, 6, 2.6, 2, (255, 120, 170))
     return c.outline()
 
 
@@ -709,6 +730,17 @@ def mushroom():
 
 
 # MARK: - Items (12x12 icons used both as drops and in the menu)
+
+
+ORE_ITEM_COLORS = {
+    "coal": (58, 54, 66), "copper": (226, 124, 70), "bronze": (190, 140, 70),
+    "iron": (206, 190, 182), "gold": (255, 200, 60), "diamond": (110, 230, 250),
+}
+# Coloured specks in the rock of each ore vein (see ResourceKind in World.swift).
+ORE_SPECKS = {
+    "coal": (40, 36, 46), "copper": (236, 132, 72), "bronze": (204, 156, 82),
+    "iron": (232, 206, 192), "gold": (255, 204, 60), "diamond": (110, 236, 255),
+}
 
 
 def item_icon(kind):
@@ -756,13 +788,25 @@ def item_icon(kind):
         c.px[(c.yy > 6) & body & (c.xx > 8)] = 0
         c.dot(4, 4, (255, 255, 255))
         c.dot(8, 3, (255, 255, 255))
+    elif kind in ORE_ITEM_COLORS:
+        color = ORE_ITEM_COLORS[kind]
+        if kind == "diamond":
+            c.poly([(2, 4), (4, 2), (8, 2), (10, 4), (6, 10)], color)
+            c.poly([(6, 4), (10, 4), (6, 10)], shade(color, 0.78))
+            c.poly([(2, 4), (4, 2), (6, 4)], shade(color, 1.4))
+        else:
+            c.poly([(1, 8), (3, 4), (7, 2), (11, 5), (10, 10), (4, 10)], color)
+            c.poly([(7, 2), (11, 5), (10, 10), (6, 10)], shade(color, 0.75))
+            c.dot(4, 5, shade(color, 1.5))
+            c.dot(5, 4, shade(color, 1.3))
     elif kind == "fruit":
         c.ball(6, 7, 4, 4, (255, 110, 160), light=1.4)
         c.poly([(5, 3), (6, 0), (8, 2)], (90, 190, 110))
     return c.outline()
 
 
-ITEMS = ["coin", "wood", "stone", "berry", "flower", "gold", "goo", "fruit", "mushroom", "potion"]
+ITEMS = ["coin", "wood", "stone", "berry", "flower", "goo", "fruit", "mushroom", "potion",
+         "coal", "copper", "bronze", "iron", "gold", "diamond"]
 
 
 def heart(full):
@@ -797,33 +841,73 @@ def lock():
 
 
 
-def app_icon(world_rgb, hero, slime, tree):
-    """Icon: a corner of the meadow with the hero, a tree and a slime."""
-    art = Image.fromarray(world_rgb[MAP_H // 2 - 64: MAP_H // 2 + 64, MAP_W // 2 - 64: MAP_W // 2 + 64].copy(), "RGB").convert("RGBA")
-    art.alpha_composite(tree.image(), (16, 26))
-    art.alpha_composite(slime.image(), (86, 74))
-    art.alpha_composite(hero.image().resize((80, 80), Image.NEAREST), (26, 26))
+def app_icon():
+    """Icon: the adventurer striking with a glowing sword on a rounded hex of meadow, with a tree and a diamond vein."""
+    size = 128
+    c = Canvas(size, size)
+    yy, xx = c.yy, c.xx
+    sky = np.zeros((size, size, 4), np.uint8)
+    t = (yy / size)[..., None]
+    sky[..., :3] = ((1 - t) * np.array([120, 210, 250]) + t * np.array([60, 150, 230])).astype(np.uint8)
+    sky[..., 3] = 255
+    art = Image.fromarray(sky, "RGBA")
+    # A rounded hexagon of land with a cliff and foam.
+    land = Canvas(size, size)
+    hexa = inside_hex(xx - 64, (yy - 60) * 1.25, 62)
+    hexa = ndimage.binary_opening(hexa, structure=disk(8))
+    cliff = np.roll(hexa, 10, axis=0) & ~hexa
+    for k in range(1, 11):
+        cliff |= np.roll(hexa, k, axis=0) & ~hexa
+    foam = ndimage.binary_dilation(hexa | cliff, structure=disk(4)) & ~(hexa | cliff)
+    land.px[foam] = (255, 255, 255, 150)
+    land.px[cliff] = (*shade((196, 130, 86), 1.0), 255)
+    land.px[cliff & np.roll(cliff, -4, axis=0) & ~np.roll(cliff, -7, axis=0)] = (*shade((196, 130, 86), 0.82), 255)
+    ground = np.array(ground_texture(BIOMES[0], np.random.default_rng(3)))[:size, :size]
+    land.px[hexa, :3] = ground[hexa]
+    land.px[hexa, 3] = 255
+    ring = ndimage.binary_dilation(hexa | cliff, structure=[[0, 1, 0], [1, 1, 1], [0, 1, 0]]) & ~(hexa | cliff)
+    land.px[ring] = (*OUTLINE, 255)
+    art.alpha_composite(land.image())
+    art.alpha_composite(oak(seed=4).image(), (8, 4))
+    art.alpha_composite(rock((150, 146, 170), big=True, speck=ORE_SPECKS["diamond"], seed=8).image(), (78, 80))
+    hero = person_frame(2, ADVENTURER, attack=("sword", 2, 2)).image().resize((80, 80), Image.NEAREST)
+    slash = slash_sheet().crop((1 * 80, 2 * 80, 2 * 80, 3 * 80)).resize((120, 120), Image.NEAREST)
+    art.alpha_composite(hero, (22, 30))
+    glow = Image.new("RGBA", art.size)
+    glow.alpha_composite(slash, (14, 12))
+    art = Image.alpha_composite(art, glow)
     art.resize((1024, 1024), Image.NEAREST).convert("RGB").save(os.path.join(HERE, "..", "icon.png"))
+    art.resize((512, 512), Image.NEAREST).save("/tmp/icon_preview.png")
+
+
+def disk(r):
+    y, x = np.mgrid[-r:r + 1, -r:r + 1]
+    return x * x + y * y <= r * r + 0.5
 
 
 def main():
     os.makedirs(OUT, exist_ok=True)
-    world = paint_world()
-    for b, layer in enumerate(world["layers"]):
-        save(Image.fromarray(layer, "RGB"), f"ground_{b}.png")
-    # Blend data per pixel: R, G = biome border wobble (+128), B = clump threshold, A = 255 where land may rise.
-    blend = np.zeros((MAP_H, MAP_W, 4), np.uint8)
-    blend[..., 0] = np.round(world["warp_x"]) + 128
-    blend[..., 1] = np.round(world["warp_y"]) + 128
-    blend[..., 2] = np.round(world["clumps"] * 255)
-    blend[..., 3] = np.where((world["tile"] >= 0) & ~world["water"], 255, 0)
-    save(Image.fromarray(blend, "RGBA"), "blend.png")
+    for name in os.listdir(OUT):
+        # Drop art from older versions that the game no longer uses.
+        if name.startswith(("hero", "ground_", "blend")) and name.endswith(".png"):
+            os.remove(os.path.join(OUT, name))
+    rng = np.random.default_rng(42)
+    for b, spec in enumerate(BIOMES):
+        save(ground_texture(spec, rng), f"ground_{b}.png")
+    save(blend_texture(rng), "blend.png")
     save(ghost_tile(), "tile_ghost.png")
-    save(person_sheet(ADVENTURER), "hero.png")
+
+    # The player's character in tintable layers, for both body types.
+    for female in (False, True):
+        walk, attack = character_sheets(female)
+        tag = "f" if female else "m"
+        for layer in LAYERS:
+            save(walk[layer], f"hero_{tag}_walk_{layer}.png")
+            save(attack[layer], f"hero_{tag}_attack_{layer}.png")
     for level in range(3):
-        for tool in ("pickaxe", "axe", "sword"):
+        for tool in TOOLS:
             save(tool_icon(tool, level).image(), f"tool_{tool}_{level}.png")
-            save(attack_sheet(tool, level), f"hero_attack_{tool}_{level}.png")
+    save(slash_sheet(), "slash.png")
     save(stall().image(), "stall.png")
     save(sheet([forge(s) for s in range(3)]), "forge.png")
     save(sheet([person_frame(0, MERCHANT, idle=i) for i in range(2)]), "merchant.png")
@@ -833,19 +917,26 @@ def main():
         rows.paste(sheet([slime_frame(color, s) for s in range(4)]), (0, row * 18))
     save(rows, "slimes.png")
 
+    grey, sand, frost = (176, 178, 196), (226, 176, 120), (168, 178, 204)
     resources = {
-        "tree": tree((110, 206, 90)),
-        "tree_pink": tree((255, 160, 200), blossom=(255, 255, 255)),
+        "oak": oak(seed=1),
+        "pine": pine(seed=2),
+        "cherry": oak((255, 164, 204), blossom=(255, 255, 255), seed=3),
+        "palm": palm(),
+        "snow_pine": pine((60, 120, 100), snow=True),
         "cactus": cactus(),
-        "rock": rock((176, 178, 196), big=True, seed=1),
-        "rock_small": rock((176, 178, 196), big=False, seed=2),
-        "rock_sand": rock((226, 176, 120), big=True, seed=3),
-        "rock_sand_small": rock((226, 176, 120), big=False, seed=4),
-        "gold_ore": rock((160, 150, 170), big=True, speck=(255, 204, 60), seed=5),
+        "rock": rock(grey, big=True, seed=1),
+        "rock_small": rock(grey, big=False, seed=2),
+        "rock_sand": rock(sand, big=True, seed=3),
+        "rock_sand_small": rock(sand, big=False, seed=4),
+        "rock_snow": rock(frost, big=True, seed=6, cap=True),
+        "rock_snow_small": rock(frost, big=False, seed=7, cap=True),
         "bush": bush((240, 60, 100)),
         "flowers": flowers(),
         "mushrooms": mushroom(),
     }
+    for k, (ore, speck) in enumerate(ORE_SPECKS.items()):
+        resources[f"ore_{ore}"] = rock((150, 146, 170) if ore != "coal" else (170, 168, 182), big=True, speck=speck, seed=10 + k)
     for name, canvas in resources.items():
         save(canvas.image(), f"res_{name}.png")
     for name in ITEMS:
@@ -857,36 +948,31 @@ def main():
     shadow = Canvas(16, 6)
     shadow.px[shadow.ellipse_mask(8, 3, 7.6, 2.6)] = (40, 30, 80, 70)
     save(shadow.image(), "shadow.png")
-    app_icon(compose(world, range(7))[1], person_frame(1, ADVENTURER, attack=("sword", 0, 2)), slime_frame(SLIME_COLORS[1], 0), resources["tree"])
+    app_icon()
 
-    # Previews for eyeballing: the whole land with everything unlocked, and the hero turning around.
-    full = Image.new("RGBA", (MAP_W, MAP_H), (92, 194, 240, 255))
-    full.alpha_composite(coast_preview(world, range(7)))
-    full.save("/tmp/world_full.png")
-    full.resize((MAP_W // 2, MAP_H // 2), Image.NEAREST).save("/tmp/world_preview.png")
-    partial = Image.new("RGBA", (MAP_W, MAP_H), (92, 194, 240, 255))
-    partial.alpha_composite(coast_preview(world, [0, 1, 2]))
-    partial.resize((MAP_W // 2, MAP_H // 2), Image.NEAREST).save("/tmp/world_partial.png")
-    turn = Image.new("RGBA", (FRAME * 8, FRAME * 2), (124, 214, 96, 255))
+    # Previews for eyeballing.
+    turn = Image.new("RGBA", (FRAME * 8, FRAME * 4), (124, 214, 96, 255))
     for d in range(8):
         turn.alpha_composite(person_frame(d, ADVENTURER, idle=0).image(), (d * FRAME, 0))
         turn.alpha_composite(person_frame(d, ADVENTURER, attack=("pickaxe", 0, 2)).image(), (d * FRAME, FRAME))
+        turn.alpha_composite(person_frame(d, dict(ADVENTURER, hair=(196, 84, 44)), idle=0, female=True).image(), (d * FRAME, 2 * FRAME))
+        turn.alpha_composite(person_frame(d, dict(ADVENTURER, hair=(196, 84, 44)), attack=("sword", 1, 2), female=True).image(), (d * FRAME, 3 * FRAME))
     turn.resize((turn.width * 4, turn.height * 4), Image.NEAREST).save("/tmp/hero_turn.png")
-    town = Image.new("RGBA", (220, 70), (124, 214, 96, 255))
-    town.alpha_composite(stall().image(), (2, 2))
-    town.alpha_composite(person_frame(0, MERCHANT).image(), (8, 2))
-    town.alpha_composite(stall().image().crop((0, 28, 52, 46)), (2, 30))
-    town.alpha_composite(forge(0).image(), (58, 4))
-    x = 112
-    for name in ("rock", "rock_small", "rock_sand", "rock_sand_small", "gold_ore"):
+    strip = Image.new("RGBA", (420, 130), (124, 214, 96, 255))
+    x = 2
+    for name in ("oak", "pine", "cherry", "palm", "snow_pine", "cactus"):
         img = resources[name].image()
-        town.alpha_composite(img, (x, 40 - img.height // 2))
-        x += img.width + 1
-    for i, tool in enumerate(["pickaxe", "axe", "sword"]):
-        for level in range(3):
-            town.alpha_composite(tool_icon(tool, level).image(), (112 + (i * 3 + level) * 12, 2))
-    town.alpha_composite(potion_icon().image(), (200, 50))
-    town.resize((town.width * 5, town.height * 5), Image.NEAREST).save("/tmp/town.png")
+        strip.alpha_composite(img, (x, 60 - img.height))
+        x += img.width + 2
+    x = 2
+    for name in ("rock_snow", "rock_snow_small", "ore_coal", "ore_copper", "ore_bronze", "ore_iron", "ore_gold", "ore_diamond"):
+        img = resources[name].image()
+        strip.alpha_composite(img, (x, 64))
+        x += img.width + 2
+    for i, name in enumerate(ITEMS):
+        strip.alpha_composite((potion_icon() if name == "potion" else item_icon(name)).image(), (2 + i * 14, 100))
+    strip.alpha_composite(slash_sheet().crop((0, 0, 240, 80)), (180, 40))
+    strip.resize((strip.width * 3, strip.height * 3), Image.NEAREST).save("/tmp/things.png")
 
 
 if __name__ == "__main__":

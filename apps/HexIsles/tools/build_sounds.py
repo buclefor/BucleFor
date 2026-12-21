@@ -99,13 +99,32 @@ def main():
 
     write("sfx_heal.wav", notes([784, 988, 1319], "triangle", note_length=0.07, decay=0.12), 0.55)
 
-    write("music.wav", music(), 0.55)
+    old = os.path.join(OUT, "music.wav")
+    if os.path.exists(old):
+        os.remove(old)
+    for spec in TRACKS:
+        write(f"music_{spec['name']}.wav", music(spec), 0.55)
 
 
-def music():
-    """A sunny 16-bar loop: triangle bass, plucky square melody, soft hi-hat."""
-    bpm = 112
-    beat = 60 / bpm
+# One loop per biome (order matches the Biome enum in World.swift). The game crossfades between them.
+TRACKS = [
+    dict(name="meadow", bpm=112, chords=[(60, 64, 67), (55, 59, 62), (57, 60, 64), (53, 57, 60)],
+         scale=[60, 62, 64, 67, 69], lead="square", duty=0.25, decay=0.25, arp=0.12, hats=True, seed=1),
+    dict(name="forest", bpm=92, chords=[(57, 60, 64), (53, 57, 60), (48, 52, 55), (55, 59, 62)],
+         scale=[57, 60, 62, 64, 67], lead="triangle", duty=0.5, decay=0.4, arp=0.09, hats=False, seed=2),
+    dict(name="blossom", bpm=100, chords=[(53, 57, 60), (58, 62, 65), (50, 53, 57), (48, 52, 55)],
+         scale=[60, 62, 65, 67, 69], lead="sine", duty=0.5, decay=0.35, arp=0.14, hats=True, seed=3),
+    dict(name="desert", bpm=104, chords=[(50, 54, 57), (51, 55, 58), (50, 54, 57), (48, 51, 55)],
+         scale=[62, 63, 66, 67, 69, 70], lead="square", duty=0.125, decay=0.3, arp=0.1, hats=True, seed=4),
+    dict(name="snow", bpm=80, chords=[(52, 55, 59), (48, 52, 55), (55, 59, 62), (50, 54, 57)],
+         scale=[64, 66, 67, 71, 74], lead="triangle", duty=0.5, decay=0.9, arp=0.07, hats=False, seed=5),
+]
+
+
+def music(spec):
+    """A 16-bar loop: triangle bass, a plucky arpeggio, a lead built from the biome's scale and soft hats."""
+    rng = np.random.default_rng(spec["seed"])
+    beat = 60 / spec["bpm"]
     step = beat / 2                      # eighth notes
     total_steps = 16 * 8
     length = int(round(total_steps * step * RATE))
@@ -122,26 +141,32 @@ def music():
     def hz(midi):
         return 440 * 2 ** ((midi - 69) / 12)
 
-    chords = [(60, 64, 67), (55, 59, 62), (57, 60, 64), (53, 57, 60)]  # C G Am F
-    melody = [
-        [76, None, 79, 76, 74, None, 72, 74], [74, None, 71, 74, 79, None, 74, None],
-        [72, None, 76, 72, 69, None, 72, 76], [77, None, 76, 74, 72, None, None, None],
-        [76, 77, 79, None, 84, None, 79, 76], [74, None, 79, None, 74, 71, 74, None],
-        [72, 74, 76, None, 72, None, 69, 72], [77, 76, 74, None, 72, None, None, None],
-    ]
+    # Eight bars of melody, played twice; the second half moves an octave up in places.
+    scale = spec["scale"]
+    phrases = []
+    for bar in range(8):
+        line = [None] * 8
+        for i in range(8):
+            if rng.random() < (0.75 if i % 2 == 0 else 0.35):
+                line[i] = int(rng.choice(scale)) + (12 if rng.random() < 0.25 else 0)
+        if bar % 4 == 3:
+            line[4:] = [None] * 4
+        phrases.append(line)
+
     for bar in range(16):
-        root, third, fifth = chords[bar % 4]
+        root, third, fifth = spec["chords"][bar % 4]
         for i, midi in enumerate([root - 24, root - 12, root - 24, fifth - 24]):
             t = timeline(step * 2)
             place(tone(hz(midi), step * 2, "triangle") * envelope(t, 0.004, 0.3) * 0.5, bar * 8 + i * 2)
         for i in range(8):
             midi = [root, third, fifth, third][i % 4] + 12
             t = timeline(step)
-            place(tone(hz(midi), step, "square", 0.125) * envelope(t, 0.002, 0.05) * 0.12, bar * 8 + i)
-            t = timeline(0.04)
-            hat = noise(0.04) * envelope(t, 0.001, 0.012) * (0.12 if i % 2 else 0.06)
-            place(hat, bar * 8 + i)
-        line = melody[bar % 8]
+            place(tone(hz(midi), step, "square", 0.125) * envelope(t, 0.002, 0.05) * spec["arp"], bar * 8 + i)
+            if spec["hats"]:
+                t = timeline(0.04)
+                hat = noise(0.04) * envelope(t, 0.001, 0.012) * (0.12 if i % 2 else 0.06)
+                place(hat, bar * 8 + i)
+        line = phrases[bar % 8]
         for i, midi in enumerate(line):
             if midi is None:
                 continue
@@ -150,7 +175,7 @@ def music():
                 hold += 1
             t = timeline(step * hold)
             vibrato = hz(midi) * (1 + 0.004 * np.sin(2 * np.pi * 6 * t))
-            place(tone(vibrato, step * hold, "square", 0.25) * envelope(t, 0.004, 0.25) * 0.28, bar * 8 + i)
+            place(tone(vibrato, step * hold, spec["lead"], spec["duty"]) * envelope(t, 0.004, spec["decay"]) * 0.28, bar * 8 + i)
     return mix / np.max(np.abs(mix))
 
 

@@ -21,20 +21,20 @@ private final class Slime {
     let frames: [SKTexture]
     let tile: Int
     let tier: Int
-    let colorRow: Int
+    let color: UIColor
     var health: CGFloat
     let maxHealth: CGFloat
     var phase = CGFloat.random(in: 0...1)
     var hop = CGVector.zero
     var knockback = CGVector.zero
 
-    init(tile: Int, tier: Int, colorRow: Int) {
+    init(tile: Int, tier: Int, biome: Biome) {
         self.tile = tile
         self.tier = tier
-        self.colorRow = colorRow
+        color = biome.slimeColor
         health = 2 + CGFloat(tier)
         maxHealth = health
-        frames = Art.frames("slimes", frameWidth: 22, frameHeight: 18, row: colorRow)
+        frames = Art.frames("slimes", frameWidth: 22, frameHeight: 18, row: biome.slimeRow)
     }
 
     var hopRate: CGFloat { 1.1 + CGFloat(tier) * 0.12 }
@@ -64,10 +64,11 @@ final class GameScene: SKScene {
     private let hero = SKNode()
     private let heroBody = SKSpriteNode()
     private let heroFrames: [[SKTexture]] = (0..<8).map { Art.frames("hero", frameWidth: 40, frameHeight: 40, row: $0) }
-    /// Attack frames per sheet name: [direction][wind-up, mid swing, strike].
-    private var attackFrames: [String: [[SKTexture]]] = [:]
+    /// Attack frames: [direction][3 swing phases (wind-up, mid, strike) for each tool and level].
+    private let attackFrames: [[SKTexture]] = (0..<8).map { Art.frames("hero_attack", frameWidth: 40, frameHeight: 40, row: $0) }
+    private let slashFrames: [[SKTexture]] = (0..<8).map { Art.frames("slash", frameWidth: 80, frameHeight: 80, row: $0) }
     private var attackClock: CGFloat = 1
-    private var attackSheet = ""
+    private var attackColumn = 0
     private let maxSpeed: CGFloat = 76
     private let spawnPoint = CGPoint(x: 10, y: -14)
     private var velocity = CGVector.zero
@@ -80,8 +81,9 @@ final class GameScene: SKScene {
     private var isDown = false
 
     // World
-    private var unlocked: Set<Int> = [0]
-    private let landRenderer = LandRenderer()
+    private var unlocked: Set<Int>
+    private let landRenderer: LandRenderer
+    private var firstLand: LandRenderer.Result?
     private var landSprite = SKSpriteNode()
     private var landMask: [Bool] = []
     private var biomeMap: [UInt8] = []
@@ -97,6 +99,10 @@ final class GameScene: SKScene {
     private var waveTimer: CGFloat = 0
     private var offerTimer: CGFloat = 0
     private var shake: CGFloat = 0
+    private var hintTimer: CGFloat = 0
+    private var musicTimer: CGFloat = 0
+    private var musicCandidate: Biome?
+    private var musicCandidateTime: CGFloat = 0
 
     // The campfire on the home tile heals the hero nearby.
     private let campfire = SKSpriteNode()
@@ -122,8 +128,11 @@ final class GameScene: SKScene {
     private let tapHaptic = UIImpactFeedbackGenerator(style: .light)
     private let hurtHaptic = UIImpactFeedbackGenerator(style: .medium)
 
-    init(size: CGSize, state: GameState) {
+    init(size: CGSize, state: GameState, renderer: LandRenderer, land: LandRenderer.Result) {
         self.state = state
+        landRenderer = renderer
+        firstLand = land
+        unlocked = state.unlockedTiles
         super.init(size: size)
         scaleMode = .resizeFill
     }
@@ -142,25 +151,16 @@ final class GameScene: SKScene {
         addChild(cameraNode)
         camera = cameraNode
 
-        if let result = landRenderer.render(unlocked: unlocked) { apply(result, animated: false) }
-        for index in 1..<World.tileCount {
+        if let result = firstLand { apply(result, animated: false) }
+        firstLand = nil
+        for index in 0..<World.tileCount where !unlocked.contains(index) {
             let ghost = SKSpriteNode(texture: Art.texture("tile_ghost"))
             ghost.position = World.center(of: index)
             ghost.zPosition = 1
             world.addChild(ghost)
             ghosts[index] = ghost
-            // A lock floats just past the shared edge, where the player will reach it from home.
-            let c = World.center(of: index)
-            let lock = SKSpriteNode(texture: Art.texture("ui_lock"))
-            lock.position = CGPoint(x: c.x * 0.62, y: c.y * 0.62)
-            lock.zPosition = 4
-            lock.run(.repeatForever(.sequence([
-                .moveBy(x: 0, y: 4, duration: 0.8),
-                .moveBy(x: 0, y: -4, duration: 0.8),
-            ])))
-            world.addChild(lock)
-            lockSigns[index] = lock
         }
+        refreshLocks()
 
         campfire.anchorPoint = CGPoint(x: 0.5, y: 2.5 / 30)
         campfire.size = CGSize(width: 26, height: 30)
@@ -202,7 +202,7 @@ final class GameScene: SKScene {
         heroBody.anchorPoint = CGPoint(x: 0.5, y: 4.5 / 40)
         heroBody.size = CGSize(width: 40, height: 40)
         hero.addChild(heroBody)
-        hero.position = spawnPoint
+        hero.position = isWalkable(state.heroPosition) ? state.heroPosition : spawnPoint
         world.addChild(hero)
 
         for node in [joystickRing, joystickKnob] {
@@ -216,12 +216,12 @@ final class GameScene: SKScene {
         joystickKnob.strokeColor = .clear
         joystickKnob.fillColor = UIColor(white: 1, alpha: 0.6)
 
-        populate(tile: 0, animated: false)
+        for tile in unlocked.sorted() { populate(tile: tile, animated: false) }
         state.onUnlock = { [weak self] tile in self?.unlock(tile) }
         layout()
         cameraNode.position = hero.position
         heroBody.texture = heroFrames[0][0]
-        SoundBank.shared.startMusic()
+        SoundBank.shared.playMusic(for: biome(at: hero.position), fade: 1.5)
     }
 
     override func didChangeSize(_ oldSize: CGSize) {
@@ -257,6 +257,7 @@ final class GameScene: SKScene {
         updateRegrowth(dt)
         updateWaves(dt)
         updateCamera(dt)
+        updateMusic(dt)
         offerTimer -= dt
         if offerTimer <= 0 {
             offerTimer = 0.15
@@ -270,6 +271,21 @@ final class GameScene: SKScene {
         let p = LandRenderer.pixel(of: point)
         guard p.x >= 0, p.y >= 0, p.x < LandRenderer.width, p.y < LandRenderer.height, !landMask.isEmpty else { return false }
         return landMask[p.y * LandRenderer.width + p.x]
+    }
+
+    /// The music follows the ground under the hero, once it has stayed the same for a moment.
+    private func updateMusic(_ dt: CGFloat) {
+        musicTimer -= dt
+        guard musicTimer <= 0 else { return }
+        musicTimer = 0.4
+        let here = biome(at: hero.position)
+        if here != musicCandidate {
+            musicCandidate = here
+            musicCandidateTime = 0
+        } else {
+            musicCandidateTime += 0.4
+            if musicCandidateTime >= 1.2 { SoundBank.shared.playMusic(for: here) }
+        }
     }
 
     private func biome(at point: CGPoint) -> Biome {
@@ -344,10 +360,11 @@ final class GameScene: SKScene {
         if actionCooldown <= 0.1, hypot(velocity.dx, velocity.dy) > 8 {
             facing = GameScene.direction(of: velocity)
         }
-        if attackClock < 0.26, let frames = attackFrames[attackSheet] {
+        if attackClock < 0.26 {
             attackClock += dt
             let phase = attackClock < 0.06 ? 0 : (attackClock < 0.11 ? 1 : 2)
-            heroBody.texture = frames[facing][phase]
+            let row = attackFrames[facing]
+            heroBody.texture = row[min(row.count - 1, attackColumn + phase)]
         } else if moved > 0.15 {
             heroBody.texture = heroFrames[facing][2 + Int(walkDistance / 6) % 4]
             idleClock = 0
@@ -406,7 +423,18 @@ final class GameScene: SKScene {
         }
 
         // Otherwise hit every rock or plant in reach that the nearest one's tool works on.
-        let reachable = resources.filter { $0.health > 0 && reach(to: $0) < $0.kind.radius + 14 }
+        // Veins that need a better pickaxe are left alone, with a hint now and then.
+        let inReach = resources.filter { $0.health > 0 && reach(to: $0) < $0.kind.radius + 14 }
+        let pickaxe = state.level(of: .pickaxe)
+        let reachable = inReach.filter { $0.kind.requiredLevel <= pickaxe }
+        hintTimer -= dt
+        if hintTimer <= 0, let tough = inReach.first(where: { $0.kind.requiredLevel > pickaxe }), reachable.isEmpty {
+            hintTimer = 2.5
+            if case .ore(let ore) = tough.kind {
+                state.show("\(ore.item.title) needs a level \(ore.pickaxeLevel) pickaxe")
+            }
+            SoundBank.shared.play(.deny, volume: 0.5)
+        }
         guard let nearest = reachable.min(by: { reach(to: $0) < reach(to: $1) }) else { return }
         let tool = nearest.kind.tool
         let targets = reachable.filter { $0.kind.tool == tool }
@@ -430,13 +458,31 @@ final class GameScene: SKScene {
         actionCooldown = 0.36
         let aim = CGVector(dx: point.x - hero.position.x, dy: point.y - hero.position.y)
         if hypot(aim.dx, aim.dy) > 0.5 { facing = GameScene.direction(of: aim) }
-        attackSheet = tool.attackSheetName(level: state.level(of: tool))
-        if attackFrames[attackSheet] == nil {
-            attackFrames[attackSheet] = (0..<8).map { Art.frames(attackSheet, frameWidth: 40, frameHeight: 40, row: $0) }
-        }
+        let level = min(max(state.level(of: tool), 1), Tool.maxLevel)
+        attackColumn = (tool.index * Tool.maxLevel + level - 1) * 3
         attackClock = 0
         SoundBank.shared.play(.swing, volume: 0.6)
+        if tool == .sword {
+            run(.sequence([.wait(forDuration: 0.06), .run { [weak self] in self?.slash() }]))
+        }
         run(.sequence([.wait(forDuration: 0.11), .run(impact)]))
+    }
+
+    /// A bright crescent beam that sweeps in front of the hero when the sword strikes.
+    private func slash() {
+        let frames = slashFrames[facing]
+        guard !frames.isEmpty else { return }
+        let node = SKSpriteNode(texture: frames[0])
+        node.size = CGSize(width: 80, height: 80)
+        node.position = CGPoint(x: hero.position.x, y: hero.position.y + 16)
+        node.zPosition = hero.zPosition + 0.5
+        node.blendMode = .add
+        world.addChild(node)
+        node.run(.sequence([
+            .animate(with: frames, timePerFrame: 0.045),
+            .fadeOut(withDuration: 0.1),
+            .removeFromParent(),
+        ]))
     }
 
     /// A small bar over whatever was hit, showing how much is left; it fades when left alone.
@@ -509,22 +555,17 @@ final class GameScene: SKScene {
         slime.body.color = .red
         slime.body.colorBlendFactor = 0.7
         slime.body.run(.sequence([.wait(forDuration: 0.12), .colorize(withColorBlendFactor: 0, duration: 0.1)]))
-        burst(at: CGPoint(x: slime.node.position.x, y: slime.node.position.y + 6), color: slimeColor(slime.colorRow), count: 4)
+        burst(at: CGPoint(x: slime.node.position.x, y: slime.node.position.y + 6), color: slime.color, count: 4)
         showHealthBar(on: slime.node, height: 16, fraction: slime.health / slime.maxHealth)
         guard slime.health <= 0 else { return }
 
         SoundBank.shared.play(.poof)
-        burst(at: CGPoint(x: slime.node.position.x, y: slime.node.position.y + 6), color: slimeColor(slime.colorRow), count: 14)
+        burst(at: CGPoint(x: slime.node.position.x, y: slime.node.position.y + 6), color: slime.color, count: 14)
         slimes.removeAll { $0 === slime }
         slime.node.run(.sequence([.group([.scaleX(to: 1.6, duration: 0.12), .scaleY(to: 0.3, duration: 0.12), .fadeOut(withDuration: 0.12)]), .removeFromParent()]))
-        let coins = 1 + slime.tier / 2
-        spawnDrops([Drop(item: .goo, amount: 1...1, chance: 1), Drop(item: .coin, amount: coins...coins + 1, chance: 1)], at: slime.node.position)
-    }
-
-    private func slimeColor(_ row: Int) -> UIColor {
-        let colors: [(CGFloat, CGFloat, CGFloat)] = [(0.47, 0.86, 0.43), (1, 0.55, 0.75), (1, 0.67, 0.31)]
-        let c = colors[min(max(row, 0), colors.count - 1)]
-        return UIColor(red: c.0, green: c.1, blue: c.2, alpha: 1)
+        // Tougher slimes leave more goo; coins only come from the merchant.
+        let goo = 1 + slime.tier / 2
+        spawnDrops([Drop(item: .goo, amount: goo...goo + 1, chance: 1)], at: slime.node.position)
     }
 
     // MARK: - Drops
@@ -637,14 +678,17 @@ final class GameScene: SKScene {
         guard let position = spot else { return }
 
         // The ground under the spot decides what grows there, so borders mix both biomes.
-        let table = biome(at: position).resources
-        let total = table.reduce(0) { $0 + $1.weight }
+        let ground = biome(at: position)
+        let table = ground.resources
+        let total = table.reduce(0) { $0 + $1.weight } + ground.oreWeight
         var roll = Int.random(in: 0..<total)
         var kind = table[0].kind
+        var picked = false
         for entry in table {
-            if roll < entry.weight { kind = entry.kind; break }
+            if roll < entry.weight { kind = entry.kind; picked = true; break }
             roll -= entry.weight
         }
+        if !picked { kind = oreVein(at: position, on: ground) ?? kind }
 
         var spots = [position]
         let groups = kind.radius >= 5 && Int.random(in: 0..<10) < 6
@@ -661,17 +705,23 @@ final class GameScene: SKScene {
         for (index, p) in spots.enumerated() {
             // Small rocks gather around a big one, and the other way around.
             var member = kind
-            if index > 0 {
-                switch kind {
-                case .rock: member = Bool.random() ? .smallRock : .rock
-                case .smallRock: member = Bool.random() ? .rock : .smallRock
-                case .sandRock: member = Bool.random() ? .smallSandRock : .sandRock
-                case .smallSandRock: member = Bool.random() ? .sandRock : .smallSandRock
-                default: break
-                }
-            }
+            if index > 0, let partner = kind.rockPartner, Bool.random() { member = partner }
             addResource(member, on: tile, at: p, animated: animated)
         }
+    }
+
+    /// Picks which ore a vein holds: rarer ores need the right biome and more distance from home.
+    private func oreVein(at point: CGPoint, on ground: Biome) -> ResourceKind? {
+        let distance = World.distanceFromHome(point)
+        let weights = Ore.allCases.map { ($0, $0.weight(on: ground, distance: distance)) }
+        let total = weights.reduce(0) { $0 + $1.1 }
+        guard total > 0 else { return nil }
+        var roll = Double.random(in: 0..<total)
+        for (ore, weight) in weights {
+            if roll < weight { return .ore(ore) }
+            roll -= weight
+        }
+        return .ore(.coal)
     }
 
     private func addResource(_ kind: ResourceKind, on tile: Int, at position: CGPoint, animated: Bool) {
@@ -703,7 +753,7 @@ final class GameScene: SKScene {
             }
         }
         guard let position = found else { return }
-        let slime = Slime(tile: tile, tier: World.tiles[tile].tier, colorRow: biome(at: position).slimeRow)
+        let slime = Slime(tile: tile, tier: World.tiles[tile].tier, biome: biome(at: position))
         slime.node.position = position
         slime.body.anchorPoint = CGPoint(x: 0.5, y: 1.5 / 18)
         slime.body.size = CGSize(width: 22, height: 18)
@@ -879,6 +929,9 @@ final class GameScene: SKScene {
             lock.removeAllActions()
             lock.run(.sequence([.group([.scale(to: 2, duration: 0.25), .fadeOut(withDuration: 0.25)]), .removeFromParent()]))
         }
+        refreshLocks()
+        state.unlockedTiles = unlocked
+        state.onSave?()
         let c = World.center(of: tile)
         let colors: [UIColor] = [.white, .yellow, .systemPink, .cyan, .orange]
         for i in 0..<10 {
@@ -887,6 +940,33 @@ final class GameScene: SKScene {
                 let p = CGPoint(x: (self.hero.position.x + c.x) / 2 + .random(in: -90...90), y: (self.hero.position.y + c.y) / 2 + .random(in: -70...70))
                 self.burst(at: p, color: colors[i % colors.count], count: 12)
             }]))
+        }
+    }
+
+    /// A lock floats just past the edge of every tile for sale next to the land the player owns.
+    private func refreshLocks() {
+        for tile in 0..<World.tileCount where !unlocked.contains(tile) {
+            let owned = World.neighbors(of: tile).filter { unlocked.contains($0) }
+            guard let from = owned.min(by: { hypot(World.center(of: $0).x, World.center(of: $0).y) < hypot(World.center(of: $1).x, World.center(of: $1).y) }) else {
+                continue
+            }
+            let p = World.center(of: from)
+            let q = World.center(of: tile)
+            let length = hypot(q.x - p.x, q.y - p.y)
+            let spot = CGPoint(x: (p.x + q.x) / 2 + (q.x - p.x) / length * 26, y: (p.y + q.y) / 2 + (q.y - p.y) / length * 26)
+            if let lock = lockSigns[tile] {
+                lock.position = spot
+                continue
+            }
+            let lock = SKSpriteNode(texture: Art.texture("ui_lock"))
+            lock.position = spot
+            lock.zPosition = 4
+            lock.run(.repeatForever(.sequence([
+                .moveBy(x: 0, y: 4, duration: 0.8),
+                .moveBy(x: 0, y: -4, duration: 0.8),
+            ])))
+            world.addChild(lock)
+            lockSigns[tile] = lock
         }
     }
 
