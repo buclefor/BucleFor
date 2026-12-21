@@ -3,13 +3,13 @@ import UIKit
 
 private final class Resource {
     let kind: ResourceKind
-    let island: Int
+    let tile: Int
     let node: SKSpriteNode
     var health: Int
 
-    init(kind: ResourceKind, island: Int, node: SKSpriteNode) {
+    init(kind: ResourceKind, tile: Int, node: SKSpriteNode) {
         self.kind = kind
-        self.island = island
+        self.tile = tile
         self.node = node
         health = kind.health
     }
@@ -19,18 +19,20 @@ private final class Slime {
     let node = SKNode()
     let body = SKSpriteNode()
     let frames: [SKTexture]
-    let island: Int
+    let tile: Int
     let tier: Int
+    let colorRow: Int
     var health: CGFloat
     var phase = CGFloat.random(in: 0...1)
     var hop = CGVector.zero
     var knockback = CGVector.zero
 
-    init(island: Int, tier: Int) {
-        self.island = island
+    init(tile: Int, tier: Int, colorRow: Int) {
+        self.tile = tile
         self.tier = tier
+        self.colorRow = colorRow
         health = 2 + CGFloat(tier)
-        frames = Art.frames("slimes", frameWidth: 22, frameHeight: 18, row: min(tier, 6))
+        frames = Art.frames("slimes", frameWidth: 22, frameHeight: 18, row: colorRow)
     }
 
     var hopRate: CGFloat { 1.1 + CGFloat(tier) * 0.12 }
@@ -56,27 +58,28 @@ final class GameScene: SKScene {
     private let world = SKNode()
     private let cameraNode = SKCameraNode()
 
-    // Hero
+    // Hero: 8 rows of directions (0 faces the camera, 2 faces right), columns idle 0-1 and walk 2-5.
     private let hero = SKNode()
-    private let heroFlip = SKNode()
     private let heroBody = SKSpriteNode()
     private let pickaxe = SKSpriteNode(texture: Art.texture("pickaxe"))
-    private let heroFrames = Art.frames("hero", frameWidth: 24, frameHeight: 24)
-    private let maxSpeed: CGFloat = 72
+    private let heroFrames: [[SKTexture]] = (0..<8).map { Art.frames("hero", frameWidth: 28, frameHeight: 28, row: $0) }
+    private let maxSpeed: CGFloat = 76
+    private let spawnPoint = CGPoint(x: 10, y: -14)
     private var velocity = CGVector.zero
     private var moveInput = CGVector.zero
     private var walkDistance: CGFloat = 0
     private var idleClock: CGFloat = 0
-    private var facingRight = true
+    private var facing = 0
     private var actionCooldown: CGFloat = 0
     private var invulnerable: CGFloat = 0
     private var isDown = false
 
     // World
     private var unlocked: Set<Int> = [0]
-    private var islandSprites: [SKSpriteNode] = []
-    private var lockSprites: [Int: SKSpriteNode] = [:]
-    private var bridges: [Int: (a: Int, b: Int)] = [:]
+    private var tileTops: [SKSpriteNode] = []
+    private var tileEdges: [SKSpriteNode] = []
+    private var ghosts: [Int: SKSpriteNode] = [:]
+    private var lockSigns: [Int: SKSpriteNode] = [:]
     private var resources: [Resource] = []
     private var slimes: [Slime] = []
     private var drops: [DropNode] = []
@@ -85,6 +88,11 @@ final class GameScene: SKScene {
     private var waveTimer: CGFloat = 0
     private var offerTimer: CGFloat = 0
     private var shake: CGFloat = 0
+
+    // The campfire on the home tile heals the hero nearby.
+    private let campfire = SKSpriteNode()
+    private let campfirePosition = CGPoint(x: 46, y: 24)
+    private var healTimer: CGFloat = 0
 
     // Controls
     private var joystickTouch: UITouch?
@@ -117,42 +125,65 @@ final class GameScene: SKScene {
         addChild(cameraNode)
         camera = cameraNode
 
-        for index in 0..<World.islandCount {
-            let sprite = SKSpriteNode(texture: Art.texture("island_\(index)"))
-            // The hexagon's centre sits 120 px below the top of the 211x254 image.
-            sprite.anchorPoint = CGPoint(x: 0.5, y: 1 - 120.0 / 254.0)
-            sprite.position = World.center(of: index)
-            sprite.zPosition = 1
-            world.addChild(sprite)
-            islandSprites.append(sprite)
-            if index != 0 {
-                sprite.color = UIColor(red: 0.2, green: 0.28, blue: 0.5, alpha: 1)
-                sprite.colorBlendFactor = 0.72
-                sprite.alpha = 0.55
-                let lock = SKSpriteNode(texture: Art.texture("ui_lock"))
-                lock.position = CGPoint(x: sprite.position.x, y: sprite.position.y + 6)
-                lock.zPosition = 400
-                lock.run(.repeatForever(.sequence([
-                    .moveBy(x: 0, y: 4, duration: 0.8),
-                    .moveBy(x: 0, y: -4, duration: 0.8),
-                ])))
-                world.addChild(lock)
-                lockSprites[index] = lock
+        for index in 0..<World.tileCount {
+            // Tops are drawn above every cliff, so a neighbouring top hides the cliff between two joined tiles.
+            let corner = World.tiles[index].imageCorner
+            let edge = SKSpriteNode(texture: Art.texture("tile_\(index)_edge"))
+            let top = SKSpriteNode(texture: Art.texture("tile_\(index)_top"))
+            for (node, z) in [(edge, CGFloat(2)), (top, CGFloat(3))] {
+                node.anchorPoint = CGPoint(x: 0, y: 1)
+                node.position = corner
+                node.zPosition = z
+                world.addChild(node)
             }
+            tileEdges.append(edge)
+            tileTops.append(top)
+            guard index != 0 else { continue }
+            edge.alpha = 0
+            top.alpha = 0
+            let ghost = SKSpriteNode(texture: Art.texture("tile_ghost"))
+            ghost.position = World.center(of: index)
+            ghost.zPosition = 1
+            world.addChild(ghost)
+            ghosts[index] = ghost
+            // A lock floats just past the shared edge, where the player will reach it from home.
+            let c = World.center(of: index)
+            let lock = SKSpriteNode(texture: Art.texture("ui_lock"))
+            lock.position = CGPoint(x: c.x * 0.62, y: c.y * 0.62)
+            lock.zPosition = 4
+            lock.run(.repeatForever(.sequence([
+                .moveBy(x: 0, y: 4, duration: 0.8),
+                .moveBy(x: 0, y: -4, duration: 0.8),
+            ])))
+            world.addChild(lock)
+            lockSigns[index] = lock
         }
+
+        campfire.anchorPoint = CGPoint(x: 0.5, y: 2.5 / 30)
+        campfire.size = CGSize(width: 26, height: 30)
+        campfire.position = campfirePosition
+        campfire.zPosition = depth(campfirePosition.y)
+        campfire.run(.repeatForever(.animate(with: Art.frames("campfire", frameWidth: 26, frameHeight: 30), timePerFrame: 0.14)))
+        let glow = SKShapeNode(circleOfRadius: 30)
+        glow.fillColor = UIColor(red: 1, green: 0.6, blue: 0.2, alpha: 0.16)
+        glow.strokeColor = .clear
+        glow.blendMode = .add
+        glow.position = CGPoint(x: 0, y: 10)
+        glow.zPosition = -0.02
+        glow.run(.repeatForever(.sequence([.scale(to: 1.1, duration: 0.5), .scale(to: 0.94, duration: 0.5)])))
+        campfire.addChild(glow)
+        world.addChild(campfire)
 
         let shadow = SKSpriteNode(texture: Art.texture("shadow"))
         shadow.position = CGPoint(x: 0, y: 1)
         hero.addChild(shadow)
-        hero.addChild(heroFlip)
-        heroBody.anchorPoint = CGPoint(x: 0.5, y: 1.5 / 24)
-        heroBody.size = CGSize(width: 24, height: 24)
-        heroFlip.addChild(heroBody)
+        heroBody.anchorPoint = CGPoint(x: 0.5, y: 1.5 / 28)
+        heroBody.size = CGSize(width: 28, height: 28)
+        hero.addChild(heroBody)
         pickaxe.anchorPoint = CGPoint(x: 3.5 / 16, y: 2.5 / 16)
-        pickaxe.position = CGPoint(x: 4, y: 7)
-        pickaxe.zPosition = 0.1
-        heroFlip.addChild(pickaxe)
-        hero.position = CGPoint(x: 0, y: -16)
+        pickaxe.alpha = 0
+        hero.addChild(pickaxe)
+        hero.position = spawnPoint
         world.addChild(hero)
 
         for node in [joystickRing, joystickKnob] {
@@ -166,11 +197,11 @@ final class GameScene: SKScene {
         joystickKnob.strokeColor = .clear
         joystickKnob.fillColor = UIColor(white: 1, alpha: 0.6)
 
-        populate(island: 0, animated: false)
-        state.onUnlock = { [weak self] island in self?.unlock(island) }
+        populate(tile: 0, animated: false)
+        state.onUnlock = { [weak self] tile in self?.unlock(tile) }
         layout()
         cameraNode.position = hero.position
-        heroBody.texture = heroFrames[0]
+        heroBody.texture = heroFrames[0][0]
         SoundBank.shared.startMusic()
     }
 
@@ -188,6 +219,10 @@ final class GameScene: SKScene {
 
     private func depth(_ y: CGFloat) -> CGFloat { 100 - y * 0.05 }
 
+    private static func direction(of vector: CGVector) -> Int {
+        (Int((atan2(vector.dx, -vector.dy) / (.pi / 4)).rounded()) + 8) % 8
+    }
+
     // MARK: - Loop
 
     override func update(_ currentTime: TimeInterval) {
@@ -196,6 +231,7 @@ final class GameScene: SKScene {
         if !isDown {
             updateHero(dt)
             updateAction(dt)
+            updateCampfire(dt)
         }
         updateSlimes(dt)
         updateDrops(dt)
@@ -211,23 +247,17 @@ final class GameScene: SKScene {
 
     // MARK: - Walking
 
-    private func isWalkable(_ point: CGPoint) -> Bool {
-        for island in unlocked where World.isInside(point, island: island, inset: 8) { return true }
-        for bridge in bridges.values where isOnBridge(point, from: bridge.a, to: bridge.b) { return true }
-        return false
+    private func isLand(_ point: CGPoint) -> Bool {
+        unlocked.contains { World.isInside(point, tile: $0, inset: 0) }
     }
 
-    private func isOnBridge(_ point: CGPoint, from a: Int, to b: Int) -> Bool {
-        let p = World.center(of: a)
-        let q = World.center(of: b)
-        let length = hypot(q.x - p.x, q.y - p.y)
-        let ux = (q.x - p.x) / length
-        let uy = (q.y - p.y) / length
-        let rx = point.x - p.x
-        let ry = point.y - p.y
-        let along = rx * ux + ry * uy
-        let across = abs(rx * uy - ry * ux)
-        return across <= 5 && along >= 0 && along <= length
+    /// The hero's feet need a little room on every side, but joined tiles have no border between them.
+    private func isWalkable(_ point: CGPoint) -> Bool {
+        isLand(point)
+            && isLand(CGPoint(x: point.x + 6, y: point.y))
+            && isLand(CGPoint(x: point.x - 6, y: point.y))
+            && isLand(CGPoint(x: point.x, y: point.y + 4))
+            && isLand(CGPoint(x: point.x, y: point.y - 5))
     }
 
     private func updateHero(_ dt: CGFloat) {
@@ -239,19 +269,19 @@ final class GameScene: SKScene {
         let start = hero.position
         var next = CGPoint(x: start.x + velocity.dx * dt, y: start.y + velocity.dy * dt)
         if !isWalkable(next) {
-            // Slide along edges instead of stopping dead.
+            // Slide along coasts instead of stopping dead.
             let alongX = CGPoint(x: next.x, y: start.y)
             let alongY = CGPoint(x: start.x, y: next.y)
             if isWalkable(alongX) { next = alongX } else if isWalkable(alongY) { next = alongY } else { next = start }
         }
-        for resource in resources where resource.kind.radius > 0 {
-            let dx = next.x - resource.node.position.x
-            let dy = (next.y - resource.node.position.y) * 1.6
+        let obstacles = resources.filter { $0.kind.radius > 0 }.map { ($0.node.position, $0.kind.radius) } + [(campfirePosition, CGFloat(9))]
+        for (center, radius) in obstacles {
+            let dx = next.x - center.x
+            let dy = (next.y - center.y) * 1.6
             let distance = hypot(dx, dy)
-            let minimum = resource.kind.radius + 4
+            let minimum = radius + 4
             if distance < minimum && distance > 0.01 {
-                let pushed = CGPoint(x: resource.node.position.x + dx / distance * minimum,
-                                     y: resource.node.position.y + dy / distance * minimum / 1.6)
+                let pushed = CGPoint(x: center.x + dx / distance * minimum, y: center.y + dy / distance * minimum / 1.6)
                 if isWalkable(pushed) { next = pushed }
             }
         }
@@ -259,15 +289,17 @@ final class GameScene: SKScene {
         let moved = hypot(next.x - start.x, next.y - start.y)
         walkDistance += moved
 
+        // Face where we walk, unless a swing just turned us toward a target.
+        if actionCooldown <= 0.1, hypot(velocity.dx, velocity.dy) > 8 {
+            facing = GameScene.direction(of: velocity)
+        }
         if moved > 0.15 {
-            heroBody.texture = heroFrames[2 + Int(walkDistance / 6) % 4]
+            heroBody.texture = heroFrames[facing][2 + Int(walkDistance / 6) % 4]
             idleClock = 0
         } else {
             idleClock += dt
-            heroBody.texture = heroFrames[Int(idleClock * 2) % 2]
+            heroBody.texture = heroFrames[facing][Int(idleClock * 2) % 2]
         }
-        if actionCooldown <= 0.1, abs(velocity.dx) > 6 { facingRight = velocity.dx > 0 }
-        heroFlip.xScale = facingRight ? 1 : -1
         hero.zPosition = depth(hero.position.y)
 
         if invulnerable > 0 {
@@ -275,6 +307,21 @@ final class GameScene: SKScene {
             heroBody.alpha = Int(invulnerable * 14) % 2 == 0 ? 0.35 : 1
         } else {
             heroBody.alpha = 1
+        }
+    }
+
+    private func updateCampfire(_ dt: CGFloat) {
+        let distance = hypot(hero.position.x - campfirePosition.x, hero.position.y - campfirePosition.y)
+        guard distance < 38, state.hearts < state.maxHearts else {
+            healTimer = 0
+            return
+        }
+        healTimer += dt
+        if healTimer > 1 {
+            healTimer = 0
+            state.hearts += 1
+            SoundBank.shared.play(.heal, pitchJitter: 0)
+            burst(at: CGPoint(x: hero.position.x, y: hero.position.y + 18), color: UIColor(red: 1, green: 0.42, blue: 0.55, alpha: 1), count: 8)
         }
     }
 
@@ -286,7 +333,7 @@ final class GameScene: SKScene {
         let origin = hero.position
 
         var targetSlime: Slime?
-        var bestSlime: CGFloat = 22
+        var bestSlime: CGFloat = 24
         for slime in slimes where slime.health > 0 {
             let d = hypot(slime.node.position.x - origin.x, slime.node.position.y - origin.y)
             if d < bestSlime { bestSlime = d; targetSlime = slime }
@@ -303,7 +350,7 @@ final class GameScene: SKScene {
         var bestResource = CGFloat.greatestFiniteMagnitude
         for resource in resources where resource.health > 0 {
             let d = hypot(resource.node.position.x - origin.x, (resource.node.position.y - origin.y) * 1.3)
-            if d < resource.kind.radius + 13, d < bestResource { bestResource = d; targetResource = resource }
+            if d < resource.kind.radius + 14, d < bestResource { bestResource = d; targetResource = resource }
         }
         if let resource = targetResource {
             swing(toward: resource.node.position) { [weak self, weak resource] in
@@ -313,18 +360,30 @@ final class GameScene: SKScene {
         }
     }
 
+    /// Turns the hero toward the target, in any of eight directions, and swings the pickaxe that way.
     private func swing(toward point: CGPoint, impact: @escaping () -> Void) {
         actionCooldown = 0.34
-        facingRight = point.x >= hero.position.x
-        heroFlip.xScale = facingRight ? 1 : -1
+        var aim = CGVector(dx: point.x - hero.position.x, dy: point.y - hero.position.y)
+        let length = hypot(aim.dx, aim.dy)
+        aim = length > 0.5 ? CGVector(dx: aim.dx / length, dy: aim.dy / length) : CGVector(dx: 0, dy: -1)
+        facing = GameScene.direction(of: aim)
+        heroBody.texture = heroFrames[facing][0]
+
+        let angle = atan2(aim.dy, aim.dx)
+        let rest = angle - .pi / 4
+        // Hold the pickaxe behind the body when swinging away from the camera.
+        pickaxe.zPosition = aim.dy > 0.35 ? -0.1 : 0.1
+        pickaxe.position = CGPoint(x: aim.dx * 6, y: 9 + aim.dy * 5)
         pickaxe.removeAllActions()
-        pickaxe.zRotation = 0
+        pickaxe.alpha = 1
+        pickaxe.zRotation = rest + 1.1
         SoundBank.shared.play(.swing, volume: 0.6)
         pickaxe.run(.sequence([
-            .rotate(toAngle: 0.9, duration: 0.06),
-            .rotate(toAngle: -1.4, duration: 0.06),
+            .rotate(toAngle: rest + 1.3, duration: 0.05, shortestUnitArc: true),
+            .rotate(toAngle: rest - 0.9, duration: 0.06, shortestUnitArc: true),
             .run(impact),
-            .rotate(toAngle: 0, duration: 0.14),
+            .wait(forDuration: 0.12),
+            .fadeOut(withDuration: 0.1),
         ]))
     }
 
@@ -363,20 +422,20 @@ final class GameScene: SKScene {
         slime.body.color = .red
         slime.body.colorBlendFactor = 0.7
         slime.body.run(.sequence([.wait(forDuration: 0.12), .colorize(withColorBlendFactor: 0, duration: 0.1)]))
-        burst(at: CGPoint(x: slime.node.position.x, y: slime.node.position.y + 6), color: slimeColor(slime.tier), count: 4)
+        burst(at: CGPoint(x: slime.node.position.x, y: slime.node.position.y + 6), color: slimeColor(slime.colorRow), count: 4)
         guard slime.health <= 0 else { return }
 
         SoundBank.shared.play(.poof)
-        burst(at: CGPoint(x: slime.node.position.x, y: slime.node.position.y + 6), color: slimeColor(slime.tier), count: 14)
+        burst(at: CGPoint(x: slime.node.position.x, y: slime.node.position.y + 6), color: slimeColor(slime.colorRow), count: 14)
         slimes.removeAll { $0 === slime }
         slime.node.run(.sequence([.group([.scaleX(to: 1.6, duration: 0.12), .scaleY(to: 0.3, duration: 0.12), .fadeOut(withDuration: 0.12)]), .removeFromParent()]))
         let coins = 1 + slime.tier / 2
         spawnDrops([Drop(item: .goo, amount: 1...1, chance: 1), Drop(item: .coin, amount: coins...coins + 1, chance: 1)], at: slime.node.position)
     }
 
-    private func slimeColor(_ tier: Int) -> UIColor {
-        let colors: [(CGFloat, CGFloat, CGFloat)] = [(0.47, 0.86, 0.43), (1, 0.55, 0.75), (1, 0.67, 0.31), (0.43, 0.7, 1), (0.94, 0.47, 0.35), (0.7, 0.47, 1), (0.24, 0.86, 0.82)]
-        let c = colors[min(tier, colors.count - 1)]
+    private func slimeColor(_ row: Int) -> UIColor {
+        let colors: [(CGFloat, CGFloat, CGFloat)] = [(0.47, 0.86, 0.43), (1, 0.55, 0.75), (1, 0.67, 0.31)]
+        let c = colors[min(max(row, 0), colors.count - 1)]
         return UIColor(red: c.0, green: c.1, blue: c.2, alpha: 1)
     }
 
@@ -444,47 +503,47 @@ final class GameScene: SKScene {
         }
     }
 
-    // MARK: - Populating islands
+    // MARK: - Populating land
 
-    private func populate(island: Int, animated: Bool) {
-        let biome = World.biomes[island]
-        for i in 0..<biome.resourceCap {
+    private func populate(tile: Int, animated: Bool) {
+        for i in 0..<World.resourceCap {
             if animated {
-                run(.sequence([.wait(forDuration: 0.35 + Double(i) * 0.08), .run { [weak self] in self?.spawnResource(on: island, animated: true) }]))
+                run(.sequence([.wait(forDuration: 0.3 + Double(i) * 0.04), .run { [weak self] in self?.spawnResource(on: tile, animated: true) }]))
             } else {
-                spawnResource(on: island, animated: false)
+                spawnResource(on: tile, animated: false)
             }
         }
-        for _ in 0..<biome.slimeCount { spawnSlime(on: island) }
+        for _ in 0..<World.tiles[tile].slimeCount { spawnSlime(on: tile) }
     }
 
-    private func randomPoint(on island: Int, inset: CGFloat) -> CGPoint {
-        let c = World.center(of: island)
+    private func randomPoint(on tile: Int, inset: CGFloat) -> CGPoint {
+        let c = World.center(of: tile)
         for _ in 0..<40 {
             let p = CGPoint(x: c.x + .random(in: -World.apothem...World.apothem), y: c.y + .random(in: -World.radius...World.radius))
-            if World.isInside(p, island: island, inset: inset) { return p }
+            if World.isInside(p, tile: tile, inset: inset) { return p }
         }
         return c
     }
 
-    private func spawnResource(on island: Int, animated: Bool) {
-        let biome = World.biomes[island]
-        guard resources.filter({ $0.island == island }).count < biome.resourceCap else { return }
-        let edges = World.edgeMidpoints(of: island)
+    private func spawnResource(on tile: Int, animated: Bool) {
+        guard resources.filter({ $0.tile == tile }).count < World.resourceCap else { return }
         var spot: CGPoint?
         for _ in 0..<30 {
-            let p = randomPoint(on: island, inset: 20)
-            let clearOfOthers = resources.allSatisfy { hypot($0.node.position.x - p.x, $0.node.position.y - p.y) > 22 }
-            let clearOfHero = hypot(hero.position.x - p.x, hero.position.y - p.y) > 26
-            let clearOfBridges = edges.allSatisfy { hypot($0.x - p.x, $0.y - p.y) > 32 }
-            if clearOfOthers && clearOfHero && clearOfBridges { spot = p; break }
+            let p = randomPoint(on: tile, inset: 14)
+            let clearOfOthers = resources.allSatisfy { hypot($0.node.position.x - p.x, $0.node.position.y - p.y) > 24 }
+            let clearOfHero = hypot(hero.position.x - p.x, hero.position.y - p.y) > 28
+            let clearOfFire = hypot(campfirePosition.x - p.x, campfirePosition.y - p.y) > 44
+            let clearOfSpawn = hypot(spawnPoint.x - p.x, spawnPoint.y - p.y) > 30
+            if clearOfOthers && clearOfHero && clearOfFire && clearOfSpawn { spot = p; break }
         }
         guard let position = spot else { return }
 
-        let total = biome.resources.reduce(0) { $0 + $1.weight }
+        // The ground under the spot decides what grows there, so borders mix both biomes.
+        let table = World.biome(at: position).resources
+        let total = table.reduce(0) { $0 + $1.weight }
         var roll = Int.random(in: 0..<total)
-        var kind = biome.resources[0].kind
-        for entry in biome.resources {
+        var kind = table[0].kind
+        for entry in table {
             if roll < entry.weight { kind = entry.kind; break }
             roll -= entry.weight
         }
@@ -500,19 +559,19 @@ final class GameScene: SKScene {
         shadow.setScale(texture.size().width / 20)
         node.addChild(shadow)
         world.addChild(node)
-        resources.append(Resource(kind: kind, island: island, node: node))
+        resources.append(Resource(kind: kind, tile: tile, node: node))
         if animated {
             node.setScale(0)
             node.run(.sequence([.scale(to: 1.15, duration: 0.12), .scale(to: 1, duration: 0.08)]))
         }
     }
 
-    private func spawnSlime(on island: Int) {
-        let slime = Slime(island: island, tier: World.biomes[island].slimeTier)
-        var position = randomPoint(on: island, inset: 22)
-        for _ in 0..<10 where hypot(position.x - hero.position.x, position.y - hero.position.y) < 70 {
-            position = randomPoint(on: island, inset: 22)
+    private func spawnSlime(on tile: Int) {
+        var position = randomPoint(on: tile, inset: 24)
+        for _ in 0..<10 where hypot(position.x - hero.position.x, position.y - hero.position.y) < 90 || hypot(position.x - campfirePosition.x, position.y - campfirePosition.y) < 70 {
+            position = randomPoint(on: tile, inset: 24)
         }
+        let slime = Slime(tile: tile, tier: World.tiles[tile].tier, colorRow: World.biome(at: position).slimeRow)
         slime.node.position = position
         slime.body.anchorPoint = CGPoint(x: 0.5, y: 1.5 / 18)
         slime.body.size = CGSize(width: 22, height: 18)
@@ -529,18 +588,17 @@ final class GameScene: SKScene {
     }
 
     private func updateRegrowth(_ dt: CGFloat) {
-        for island in unlocked {
-            let biome = World.biomes[island]
-            regrowTimers[island, default: 0] += dt
-            if regrowTimers[island, default: 0] > 3.2 {
-                regrowTimers[island] = 0
-                spawnResource(on: island, animated: true)
+        for tile in unlocked {
+            regrowTimers[tile, default: 0] += dt
+            if regrowTimers[tile, default: 0] > 1.6 {
+                regrowTimers[tile] = 0
+                spawnResource(on: tile, animated: true)
             }
-            if slimes.filter({ $0.island == island }).count < biome.slimeCount {
-                slimeTimers[island, default: 0] += dt
-                if slimeTimers[island, default: 0] > 9 {
-                    slimeTimers[island] = 0
-                    spawnSlime(on: island)
+            if slimes.filter({ $0.tile == tile }).count < World.tiles[tile].slimeCount {
+                slimeTimers[tile, default: 0] += dt
+                if slimeTimers[tile, default: 0] > 8 {
+                    slimeTimers[tile] = 0
+                    spawnSlime(on: tile)
                 }
             }
         }
@@ -582,7 +640,8 @@ final class GameScene: SKScene {
                 motion.dy += slime.hop.dy * slime.speed * dt
             }
             let next = CGPoint(x: slime.node.position.x + motion.dx, y: slime.node.position.y + motion.dy)
-            if World.isInside(next, island: slime.island, inset: 12) { slime.node.position = next }
+            let nearFire = hypot(next.x - campfirePosition.x, next.y - campfirePosition.y) < 40
+            if World.isInside(next, tile: slime.tile, inset: 12), !nearFire { slime.node.position = next }
             slime.node.zPosition = depth(slime.node.position.y)
 
             if !isDown, invulnerable <= 0 {
@@ -620,7 +679,7 @@ final class GameScene: SKScene {
             .wait(forDuration: 1.6),
             .run { [weak self] in
                 guard let self = self else { return }
-                self.hero.position = CGPoint(x: 0, y: -16)
+                self.hero.position = self.spawnPoint
                 self.cameraNode.position = self.hero.position
                 self.state.hearts = self.state.maxHearts
                 self.invulnerable = 1.5
@@ -631,18 +690,19 @@ final class GameScene: SKScene {
         ]))
     }
 
-    // MARK: - Unlocking islands
+    // MARK: - Unlocking land
 
     private func updateOffer() {
         var offer: UnlockOffer?
         if !isDown {
-            search: for island in unlocked {
-                for neighbor in World.neighbors(of: island) where !unlocked.contains(neighbor) {
-                    let edge = World.edgeMidpoint(of: island, toward: neighbor)
-                    if hypot(edge.x - hero.position.x, edge.y - hero.position.y) < 46 {
-                        let biome = World.biomes[neighbor]
-                        offer = UnlockOffer(island: neighbor, name: biome.name, cost: biome.cost)
-                        break search
+            var best: CGFloat = 36
+            for tile in unlocked {
+                for neighbor in World.neighbors(of: tile) where !unlocked.contains(neighbor) {
+                    let d = World.distance(from: hero.position, toEdgeBetween: tile, and: neighbor)
+                    if d < best {
+                        best = d
+                        let land = World.tiles[neighbor]
+                        offer = UnlockOffer(tile: neighbor, name: land.name, price: land.price)
                     }
                 }
             }
@@ -650,51 +710,34 @@ final class GameScene: SKScene {
         if state.offer != offer { state.offer = offer }
     }
 
-    private func unlock(_ island: Int) {
-        guard !unlocked.contains(island), state.spend(World.biomes[island].cost) else { return }
-        unlocked.insert(island)
+    private func unlock(_ tile: Int) {
+        guard !unlocked.contains(tile), state.spendCoins(World.tiles[tile].price) else { return }
+        unlocked.insert(tile)
         state.offer = nil
         SoundBank.shared.play(.unlock, pitchJitter: 0)
         hurtHaptic.impactOccurred()
 
-        let sprite = islandSprites[island]
-        sprite.run(.group([
-            .colorize(withColorBlendFactor: 0, duration: 0.8),
-            .fadeAlpha(to: 1, duration: 0.8),
-        ]))
-        if let lock = lockSprites.removeValue(forKey: island) {
+        // The new land rises out of the sea and joins the rest seamlessly.
+        for node in [tileEdges[tile], tileTops[tile]] {
+            node.run(.fadeIn(withDuration: 0.7))
+        }
+        if let ghost = ghosts.removeValue(forKey: tile) {
+            ghost.run(.sequence([.fadeOut(withDuration: 0.5), .removeFromParent()]))
+        }
+        if let lock = lockSigns.removeValue(forKey: tile) {
             lock.removeAllActions()
             lock.run(.sequence([.group([.scale(to: 2, duration: 0.25), .fadeOut(withDuration: 0.25)]), .removeFromParent()]))
         }
-        for neighbor in World.neighbors(of: island) where unlocked.contains(neighbor) {
-            addBridge(island, neighbor)
-        }
-        let c = World.center(of: island)
-        for i in 0..<5 {
-            let colors: [UIColor] = [.white, .yellow, .systemPink, .cyan, .orange]
-            run(.sequence([.wait(forDuration: Double(i) * 0.12), .run { [weak self] in
+        let c = World.center(of: tile)
+        let colors: [UIColor] = [.white, .yellow, .systemPink, .cyan, .orange]
+        for i in 0..<10 {
+            run(.sequence([.wait(forDuration: Double(i) * 0.08), .run { [weak self] in
                 guard let self = self else { return }
-                let p = CGPoint(x: c.x + .random(in: -60...60), y: c.y + .random(in: -50...50))
-                self.burst(at: p, color: colors[i], count: 12)
+                let p = CGPoint(x: (self.hero.position.x + c.x) / 2 + .random(in: -90...90), y: (self.hero.position.y + c.y) / 2 + .random(in: -70...70))
+                self.burst(at: p, color: colors[i % colors.count], count: 12)
             }]))
         }
-        populate(island: island, animated: true)
-    }
-
-    private func addBridge(_ a: Int, _ b: Int) {
-        let key = min(a, b) * 10 + max(a, b)
-        guard bridges[key] == nil else { return }
-        bridges[key] = (a: a, b: b)
-        let p = World.center(of: a)
-        let q = World.center(of: b)
-        var angle = Int((atan2(q.y - p.y, q.x - p.x) * 180 / .pi).rounded())
-        angle = ((angle % 180) + 180) % 180
-        let sprite = SKSpriteNode(texture: Art.texture("bridge_\(angle)"))
-        sprite.position = CGPoint(x: (p.x + q.x) / 2, y: (p.y + q.y) / 2)
-        sprite.zPosition = 5
-        sprite.setScale(0)
-        sprite.run(.sequence([.wait(forDuration: 0.3), .scale(to: 1.1, duration: 0.15), .scale(to: 1, duration: 0.08)]))
-        world.addChild(sprite)
+        populate(tile: tile, animated: true)
     }
 
     // MARK: - Effects

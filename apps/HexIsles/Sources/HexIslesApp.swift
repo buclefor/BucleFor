@@ -143,24 +143,19 @@ struct UnlockCard: View {
     @ObservedObject var state: GameState
 
     var body: some View {
-        let affordable = state.canAfford(offer.cost)
+        let affordable = state.canAfford(offer.price)
         HStack(spacing: 14) {
             PixelImage(name: "ui_lock", height: 30)
             VStack(alignment: .leading, spacing: 4) {
                 Text(offer.name)
                     .font(.system(size: 17, weight: .heavy, design: .rounded))
                     .foregroundColor(Palette.ink)
-                HStack(spacing: 10) {
-                    ForEach(offer.cost, id: \.self) { price in
-                        let have = state.count(price.item)
-                        HStack(spacing: 3) {
-                            PixelImage(name: price.item.textureName, height: 16)
-                            Text("\(min(have, price.amount))/\(price.amount)")
-                                .font(.system(size: 14, weight: .bold, design: .rounded))
-                                .foregroundColor(have >= price.amount ? Palette.ink : Palette.pink)
-                                .monospacedDigit()
-                        }
-                    }
+                HStack(spacing: 4) {
+                    PixelImage(name: ItemKind.coin.textureName, height: 16)
+                    Text("\(offer.price)")
+                        .font(.system(size: 15, weight: .heavy, design: .rounded))
+                        .foregroundColor(affordable ? Palette.ink : Palette.pink)
+                        .monospacedDigit()
                 }
             }
             Button {

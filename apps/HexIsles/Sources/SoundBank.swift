@@ -1,7 +1,7 @@
 import AVFoundation
 
 enum Sound: String, CaseIterable {
-    case chop, mine, pickup, coin, squish, poof, hurt, swing, unlock, eat, open, close, deny
+    case chop, mine, pickup, coin, squish, poof, hurt, swing, unlock, eat, open, close, deny, heal
     case shatter = "break"
 }
 

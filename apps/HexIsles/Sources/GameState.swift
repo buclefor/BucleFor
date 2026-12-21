@@ -1,9 +1,9 @@
 import SwiftUI
 
 struct UnlockOffer: Equatable {
-    let island: Int
+    let tile: Int
     let name: String
-    let cost: [ItemCost]
+    let price: Int
 }
 
 /// Everything the SwiftUI interface shows, shared with the SpriteKit scene.
@@ -24,20 +24,19 @@ final class GameState: ObservableObject {
         inventory[item] = count(item) + amount
     }
 
-    func canAfford(_ cost: [ItemCost]) -> Bool {
-        cost.allSatisfy { count($0.item) >= $0.amount }
-    }
+    /// Land is bought with coins only.
+    func canAfford(_ price: Int) -> Bool { count(.coin) >= price }
 
-    func spend(_ cost: [ItemCost]) -> Bool {
-        guard canAfford(cost) else { return false }
-        for price in cost { inventory[price.item] = count(price.item) - price.amount }
+    func spendCoins(_ price: Int) -> Bool {
+        guard canAfford(price) else { return false }
+        inventory[.coin] = count(.coin) - price
         return true
     }
 
     func requestUnlock() {
         guard let offer = offer else { return }
-        if canAfford(offer.cost) {
-            onUnlock?(offer.island)
+        if canAfford(offer.price) {
+            onUnlock?(offer.tile)
         } else {
             SoundBank.shared.play(.deny)
         }

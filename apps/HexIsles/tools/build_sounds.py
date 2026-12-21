@@ -97,6 +97,8 @@ def main():
     write("sfx_close.wav", notes([1175, 784], "triangle", note_length=0.05, decay=0.05), 0.6)
     write("sfx_deny.wav", notes([220, 196], "square", note_length=0.09, decay=0.07, duty=0.3), 0.4)
 
+    write("sfx_heal.wav", notes([784, 988, 1319], "triangle", note_length=0.07, decay=0.12), 0.55)
+
     write("music.wav", music(), 0.55)
 
 

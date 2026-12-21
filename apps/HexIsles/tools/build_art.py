@@ -19,10 +19,6 @@ OUT = os.path.join(HERE, "..", "Resources")
 OUTLINE = (52, 30, 64)
 RNG = np.random.default_rng(7)
 
-# Island geometry shared with the game (see Islands.swift).
-RADIUS = 108          # circumradius of the walkable hexagon top
-GAP = 30              # water between two neighbouring islands
-CLIFF = 14            # height of the cliff face under the top
 
 
 def shade(color, factor):
@@ -96,23 +92,42 @@ def sheet(frames):
     return result
 
 
-# MARK: - Islands
 
+# MARK: - World terrain
+
+# Geometry shared with the game (see World.swift).
+RADIUS = 280                      # circumradius of one hexagonal land tile
+SPACING = math.sqrt(3) * RADIUS   # tiles touch edge to edge, no water between them
+CLIFF = 16                        # height of the cliff face along open coasts
+MAP_W, MAP_H = 1560, 1500         # the whole archipelago; world (0, 0) is the image centre
+BIOME_CELL = 4                    # resolution of the exported biome map
+
+# 0 = meadow, 1 = blossom, 2 = desert. The home tile is 0, then six around it counter-clockwise from east.
+TILE_BIOME = [0, 0, 1, 1, 2, 2, 0]
 BIOMES = [
-    # name, top, cliff, cliff dark, decorations
-    dict(name="meadow", top=(124, 214, 96), cliff=(196, 130, 86), deco=[(255, 255, 255), (255, 214, 92), (255, 150, 186)]),
-    dict(name="blossom", top=(250, 186, 214), cliff=(190, 118, 150), deco=[(255, 255, 255), (255, 120, 170), (210, 120, 220)]),
-    dict(name="desert", top=(248, 214, 132), cliff=(222, 150, 90), deco=[(232, 170, 96), (255, 238, 180), (200, 150, 100)]),
-    dict(name="snow", top=(236, 246, 255), cliff=(140, 170, 220), deco=[(200, 226, 250), (255, 255, 255), (170, 210, 250)]),
-    dict(name="autumn", top=(240, 182, 90), cliff=(170, 104, 70), deco=[(230, 110, 60), (255, 220, 120), (200, 80, 60)]),
-    dict(name="crystal", top=(190, 164, 244), cliff=(118, 92, 186), deco=[(120, 236, 250), (255, 255, 255), (240, 150, 250)]),
-    dict(name="tropical", top=(96, 222, 160), cliff=(232, 196, 130), deco=[(255, 240, 120), (255, 120, 120), (255, 255, 255)]),
+    dict(top=(124, 214, 96), cliff=(196, 130, 86), tuft=(92, 176, 80), deco=[(255, 255, 255), (255, 214, 92), (255, 150, 186)]),
+    dict(top=(250, 186, 214), cliff=(190, 118, 150), tuft=(226, 150, 186), deco=[(255, 255, 255), (255, 120, 170), (210, 120, 220)]),
+    dict(top=(248, 214, 132), cliff=(222, 150, 90), tuft=(226, 186, 106), deco=[(232, 170, 96), (255, 238, 180), (200, 150, 100)]),
 ]
 
 
-def hexagon(cx, cy, radius):
-    """Pointy-top hexagon vertices in image coordinates."""
-    return [(cx + radius * math.cos(math.radians(90 + 60 * k)), cy - radius * math.sin(math.radians(90 + 60 * k))) for k in range(6)]
+def tile_center(index):
+    if index == 0:
+        return 0.0, 0.0
+    angle = math.radians(60 * (index - 1))
+    return math.cos(angle) * SPACING, math.sin(angle) * SPACING
+
+
+def inside_hex(dx, dy, radius=RADIUS):
+    ax, ay = np.abs(dx), np.abs(dy)
+    return (ax <= radius * math.sqrt(3) / 2) & (ay + ax / math.sqrt(3) <= radius)
+
+
+def smooth_noise(shape, sigma, rng):
+    """Cheap smooth noise: blur random values at quarter size, then scale back up."""
+    small = ndimage.gaussian_filter(rng.random((shape[0] // 4 + 1, shape[1] // 4 + 1)), sigma / 4)
+    small = (small - small.mean()) / small.std()
+    return ndimage.zoom(small, 4, order=1)[: shape[0], : shape[1]]
 
 
 def disk(r):
@@ -120,131 +135,232 @@ def disk(r):
     return x * x + y * y <= r * r + 0.5
 
 
-def island(biome, seed):
-    rng = np.random.default_rng(seed)
-    pad = 12
-    width = int(math.sqrt(3) * RADIUS) + pad * 2
-    height = 2 * RADIUS + CLIFF + pad * 2
-    cx, cy = width / 2, pad + RADIUS
-    c = Canvas(width, height)
-    top = c.polygon_mask(hexagon(cx, cy, RADIUS))
-    # Round the corners so the islands look soft and cute.
-    top = ndimage.binary_opening(top, structure=disk(9))
-    side = np.zeros_like(top)
-    for dy in range(1, CLIFF + 1):
-        side |= np.roll(top, dy, axis=0)
-    side &= ~top
+def paint_world():
+    """Paint the whole land once so neighbouring tiles always line up seamlessly."""
+    rng = np.random.default_rng(42)
+    yy, xx = np.mgrid[0:MAP_H, 0:MAP_W]
+    wx = xx + 0.5 - MAP_W / 2
+    wy = MAP_H / 2 - (yy + 0.5)
 
-    # Foam ring on the water around the island.
-    foam = ndimage.binary_dilation(top | side, structure=disk(5)) & ~(top | side)
-    c.px[foam] = (255, 255, 255, 120)
+    tile = np.full((MAP_H, MAP_W), -1, np.int8)
+    for index in range(7):
+        cx, cy = tile_center(index)
+        tile[inside_hex(wx - cx, wy - cy)] = index
 
-    cliff = biome["cliff"]
-    depth = np.zeros(top.shape)
+    # Biomes follow the tiles but with wobbly, organic borders.
+    warp_x = smooth_noise(tile.shape, 90, rng) * 55
+    warp_y = smooth_noise(tile.shape, 90, rng) * 55
+    px, py = wx + warp_x, wy + warp_y
+    distance = np.full((3, MAP_H, MAP_W), np.inf)
+    for index in range(7):
+        cx, cy = tile_center(index)
+        b = TILE_BIOME[index]
+        distance[b] = np.minimum(distance[b], np.hypot(px - cx, py - cy))
+    order = np.argsort(distance, axis=0)
+    first, second = order[0], order[1]
+    margin = np.take_along_axis(distance, order[1:2], 0)[0] - np.take_along_axis(distance, order[0:1], 0)[0]
+    # A dithered band where one biome melts into the next.
+    t = np.clip(margin / 110, 0, 1)
+    # Clumpy noise instead of a regular dither, so patches of one ground creep into the other.
+    clumps = ndimage.gaussian_filter(rng.random(tile.shape), 2.2)
+    clumps = (np.argsort(np.argsort(clumps.ravel())) / clumps.size).reshape(tile.shape)
+    biome = np.where(clumps < 0.5 * (1 - t) ** 1.3, second, first)
+
+    rgb = np.zeros((MAP_H, MAP_W, 3), np.uint8)
+    patches = smooth_noise(tile.shape, 26, rng)
+    fine = smooth_noise(tile.shape, 10, rng)
+    for b, spec in enumerate(BIOMES):
+        here = biome == b
+        rgb[here] = spec["top"]
+        rgb[here & (patches + fine * 0.35 > 0.85)] = shade(spec["top"], 1.08)
+        rgb[here & (patches + fine * 0.35 < -0.95)] = shade(spec["top"], 0.93)
+
+    # A soft darker lip where one ground meets another gives the patches a little depth.
+    lip = biome != np.roll(biome, -1, axis=0)
+    for b, spec in enumerate(BIOMES):
+        rgb[lip & (biome == b)] = shade(spec["top"], 0.88)
+
+    land = tile >= 0
+    ys, xs = np.nonzero(land)
+    for i in rng.choice(len(ys), size=len(ys) // 150, replace=False):
+        x, y = xs[i], ys[i]
+        tone = BIOMES[biome[y, x]]["tuft"]
+        for dx, dy in ((0, 0), (-1, -1), (1, -1)):
+            if 0 <= x + dx < MAP_W and 0 <= y + dy < MAP_H:
+                rgb[y + dy, x + dx] = tone
+    for i in rng.choice(len(ys), size=len(ys) // 500, replace=False):
+        x, y = xs[i], ys[i]
+        deco = BIOMES[biome[y, x]]["deco"]
+        color = deco[rng.integers(len(deco))]
+        rgb[y, x] = color
+        if x + 1 < MAP_W:
+            rgb[y, x + 1] = shade(color, 0.85)
+    return tile, biome, rgb
+
+
+def tile_images(index, tile, biome, rgb):
+    """The land top of one tile, plus its cliff, outline and foam for whichever coasts stay open."""
+    cx, cy = tile_center(index)
+    ix, iy = MAP_W / 2 + cx, MAP_H / 2 - cy
+    half_w = int(math.ceil(RADIUS * math.sqrt(3) / 2)) + 10
+    x0, x1 = int(ix) - half_w, int(ix) + half_w
+    y0, y1 = int(iy) - RADIUS - 10, int(iy) + RADIUS + CLIFF + 12
+    own = tile[y0:y1, x0:x1] == index
+    colors = rgb[y0:y1, x0:x1]
+    biomes = biome[y0:y1, x0:x1]
+
+    top = np.zeros(own.shape + (4,), np.uint8)
+    top[own, :3] = colors[own]
+    top[own, 3] = 255
+
+    edge = np.zeros(own.shape + (4,), np.uint8)
+    side = np.zeros_like(own)
+    depth = np.zeros(own.shape, np.int16)
     for dy in range(1, CLIFF + 1):
-        depth[np.roll(top, dy, axis=0) & side & (depth == 0)] = dy
-    c.fill(side, cliff)
-    c.fill(side & (depth > CLIFF * 0.55), shade(cliff, 0.82))
-    c.fill(side & (depth <= 2), shade(cliff, 1.18))
-    # Little stones in the cliff.
+        shifted = np.roll(own, dy, axis=0) & ~own & (depth == 0)
+        depth[shifted] = dy
+        side |= shifted
+    solid = own | side
+    foam = ndimage.binary_dilation(solid, structure=disk(6)) & ~solid
+    edge[foam] = (255, 255, 255, 110)
+    for b, spec in enumerate(BIOMES):
+        here = side & (biomes == b)
+        edge[here, :3] = spec["cliff"]
+        edge[here & (depth > CLIFF * 0.55), :3] = shade(spec["cliff"], 0.82)
+        edge[here & (depth <= 2), :3] = shade(spec["cliff"], 1.18)
+    edge[side, 3] = 255
+    rng = np.random.default_rng(index)
     ys, xs = np.nonzero(side & (depth > 4) & (depth < CLIFF - 2))
     for i in rng.choice(len(ys), size=len(ys) // 40, replace=False):
-        c.dot(xs[i], ys[i], shade(cliff, 0.7))
-        c.dot(xs[i] + 1, ys[i], shade(cliff, 1.12))
-
-    base = biome["top"]
-    c.fill(top, base)
-    # Soft lighter rim along the top half of the edge, darker band along the bottom edge.
-    inner = ndimage.binary_erosion(top, structure=disk(3))
-    rim = top & ~inner
-    c.fill(rim & (c.yy < cy - RADIUS * 0.5), shade(base, 1.22))
-    c.fill(rim & (c.yy > cy + RADIUS * 0.5), shade(base, 0.88))
-    # Patchy two-tone texture made of soft blobs.
-    noise = ndimage.gaussian_filter(rng.random(top.shape), 6)
-    noise = (noise - noise.mean()) / noise.std()
-    c.fill(inner & (noise > 0.9), shade(base, 1.08))
-    c.fill(inner & (noise < -1.0), shade(base, 0.94))
-    # Grass tufts and tiny decorations.
-    ys, xs = np.nonzero(ndimage.binary_erosion(top, structure=disk(8)))
-    for i in rng.choice(len(ys), size=70, replace=False):
-        x, y = xs[i], ys[i]
-        tone = shade(base, 0.8)
-        c.dot(x, y, tone)
-        c.dot(x - 1, y - 1, tone)
-        c.dot(x + 1, y - 1, tone)
-    for i in rng.choice(len(ys), size=26, replace=False):
-        x, y = xs[i], ys[i]
-        color = biome["deco"][rng.integers(len(biome["deco"]))]
-        c.dot(x, y, color)
-        c.dot(x + 1, y, shade(color, 0.85))
-    solid = top | side
+        edge[ys[i], xs[i], :3] = shade(tuple(int(v) for v in edge[ys[i], xs[i], :3]), 0.7)
     ring = ndimage.binary_dilation(solid, structure=[[0, 1, 0], [1, 1, 1], [0, 1, 0]]) & ~solid
-    c.px[ring] = (*OUTLINE, 255)
-    return c, (cx, cy)
+    edge[ring] = (*OUTLINE, 255)
+    # The tile's own top is drawn separately, so leave it out of the edge image.
+    edge[own] = 0
+    # Top-left corner in world coordinates, so every tile lands on exact pixels.
+    corner = (x0 - MAP_W // 2, MAP_H // 2 - y0)
+    return Image.fromarray(top, "RGBA"), Image.fromarray(edge, "RGBA"), corner
 
 
-def bridge(angle_degrees):
-    """A wooden plank bridge pointing along a world angle (y up), pre-rotated without smoothing."""
-    length = GAP + 22
-    half_width = 8
-    size = int(math.hypot(length, half_width * 2)) + 6
-    c = Canvas(size, size)
-    theta = math.radians(-angle_degrees)   # image y points down
-    ux, uy = math.cos(theta), math.sin(theta)
-    vx, vy = -uy, ux
-    dx, dy = c.xx - size / 2, c.yy - size / 2
-    u = dx * ux + dy * uy
-    v = dx * vx + dy * vy
-    deck = (np.abs(u) <= length / 2) & (np.abs(v) <= half_width)
-    wood = (214, 150, 96)
-    plank = np.floor((u + length / 2) / 5).astype(int)
-    c.fill(deck, wood)
-    c.fill(deck & (plank % 2 == 1), shade(wood, 0.9))
-    c.fill(deck & (((u + length / 2) % 5) < 1), shade(wood, 0.7))
-    rails = deck & (np.abs(v) >= half_width - 1.6)
-    c.fill(rails, (150, 96, 64))
-    c.outline()
-    # Soft shadow on the water.
-    shadow = np.roll(deck, 4, axis=0) & (c.px[..., 3] == 0)
-    c.px[shadow] = (30, 60, 110, 70)
-    return c
+def ghost_tile():
+    """A dashed outline that marks where a locked tile of land will rise."""
+    half_w = int(math.ceil(RADIUS * math.sqrt(3) / 2)) + 4
+    width, height = half_w * 2, RADIUS * 2 + 8
+    yy, xx = np.mgrid[0:height, 0:width] + 0.5
+    dx, dy = xx - width / 2, yy - height / 2
+    inner = inside_hex(dx, dy, RADIUS - 3)
+    outer = inside_hex(dx, dy, RADIUS)
+    line = outer & ~inner
+    dash = ((np.arctan2(dy, dx) * RADIUS / 9).astype(int) % 2) == 0
+    px = np.zeros((height, width, 4), np.uint8)
+    px[inner] = (255, 255, 255, 22)
+    px[line & dash] = (255, 255, 255, 150)
+    return Image.fromarray(px, "RGBA")
 
 
 # MARK: - Characters
 
-SKIN = (255, 222, 196)
-TUNIC = (72, 196, 186)
+# The hero of the earlier 16-bit demo: brown hair, red scarf, blue tunic, gold belt, brown boots.
+HAIR = (139, 74, 43)
+SKIN = (244, 194, 154)
+SCARF = (205, 70, 92)
+TUNIC = (64, 104, 214)
+BELT = (255, 205, 117)
+BOOT = (101, 62, 30)
+HERO_SIZE = 28
 
 
-def player_frame(step, idle_phase=None):
-    c = Canvas(24, 24)
-    bob = 0
-    feet = [(9, 21), (14, 21)]
-    if idle_phase is not None:
-        bob = idle_phase
-    else:
-        bob = [0, -1, 0, -1][step]
-        offsets = [(-1, 1), (0, 0), (1, -1), (0, 0)][step]
-        feet = [(9 + offsets[0], 21 - (1 if step == 0 else 0)), (14 + offsets[1], 21 - (1 if step == 2 else 0))]
-    for fx, fy in feet:
-        c.ball(fx, fy + bob * 0, 2.2, 1.6, (96, 72, 110), highlight=False)
-    c.ball(12, 17 + bob, 4.6, 3.6, TUNIC)
-    c.rect(10, 15 + bob, 15, 16 + bob, shade(TUNIC, 1.25))
-    head_y = 10 + bob + (1 if idle_phase == 1 else 0)
-    c.ball(12, head_y, 7.2, 6.6, SKIN, light=1.12)
-    # Leaf sprout on top of the head.
-    c.poly([(12, head_y - 6), (13, head_y - 10), (17, head_y - 11), (15, head_y - 7)], (110, 210, 90))
-    c.dot(14, head_y - 9, (170, 240, 130))
+def hero_frame(direction, step=None, idle=0):
+    """One frame of the hero facing direction*45 degrees (0 = towards the camera, 2 = right).
+
+    The body is built from simple 3D parts so all eight directions stay consistent.
+    """
+    phi = direction * math.pi / 4
+    fx, fz = math.sin(phi), math.cos(phi)       # facing: screen right, towards viewer
+    px, pz = math.cos(phi), -math.sin(phi)      # the hero's own right-hand side
+    c = Canvas(HERO_SIZE, HERO_SIZE)
+    walking = step is not None
+    swing = [3, 0, -3, 0][step] if walking else 0
+    bob = ([0, -1, 0, -1][step] if walking else 0) + (1 if idle == 1 else 0) * 0
+    breathe = 1 if (not walking and idle == 1) else 0
+    cx = HERO_SIZE / 2
+
+    parts = []
+    for side in (-1, 1):
+        s = swing * side
+        dx = side * 2.4 * px + s * fx
+        dz = side * 2.4 * pz + s * fz
+        lift = 1 if walking and s < 0 else 0
+        parts.append((dz - 0.5, "foot", cx + dx, 24.5 + dz * 0.4 - lift))
+        ax = side * 4.9 * px - s * fx * 0.5
+        az = side * 4.9 * pz - s * fz * 0.5
+        parts.append((az, "arm", cx + ax, 20 + bob + az * 0.25))
+    parts.append((0, "torso", cx, 19 + bob))
+    if fz < 0.75:
+        parts.append((-3, "tail", cx - fx * 3.6, 18 + bob))
+    parts.sort(key=lambda p: p[0])
+
+    for _, kind, x, y in parts:
+        if kind == "foot":
+            c.ball(x, y, 2.3, 1.7, BOOT, highlight=False)
+        elif kind == "arm":
+            c.ball(x, y, 1.5, 2.1, TUNIC, highlight=False)
+            c.dot(int(x), int(y + 2), SKIN)
+        elif kind == "tail":
+            c.rect(int(round(x)) - 1, int(y), int(round(x)) + 1, int(y) + 4, shade(SCARF, 0.85))
+        elif kind == "torso":
+            body = c.ball(x, y, 5.0, 4.3, TUNIC)
+            c.fill(body & (np.abs(c.yy - (y + 1.6)) < 0.6), BELT)
+            scarf = c.ellipse_mask(x, y - 3.2, 4.4, 1.6)
+            c.fill(scarf, SCARF)
+            c.fill(scarf & (c.yy < y - 3.6), shade(SCARF, 1.2))
+
+    # Head: every pixel is skin or hair depending on whether it faces the same way as the face.
+    hx, hy = cx, 10.5 + bob + breathe * 0.4
+    rx, ry = 7.6, 7.0
+    nx = (c.xx - hx) / rx
+    ny = (c.yy - hy) / ry
+    head = nx ** 2 + ny ** 2 <= 1
+    nz = np.sqrt(np.clip(1 - nx ** 2 - ny ** 2, 0, 1))
+    toward = nx * fx + nz * fz
+    lateral = nx * px + nz * pz
+    face = head & (toward > 0.15) & (ny > -0.32) & (np.abs(lateral) < 0.8)
+    hair = head & ~face
+    c.fill(head, SKIN)
+    c.fill(face & ((nx * 0.6 + ny * 0.8) > 0.55), shade(SKIN, 0.88))
+    c.fill(hair, HAIR)
+    c.fill(hair & ((nx * 0.6 + ny * 0.8) > 0.45), shade(HAIR, 0.8))
+    c.fill(hair & ((nx * 0.6 + ny * 0.8) < -0.6), shade(HAIR, 1.25))
+    # A cheeky tuft of hair on top.
+    c.poly([(hx - 1, hy - 6), (hx + 1 - fx * 2, hy - 10), (hx + 2, hy - 6)], HAIR)
     c.outline()
-    # Face looking to the right: big shiny eyes and blush.
-    for ex in (13, 17):
-        c.rect(ex, head_y - 1, ex + 1, head_y + 2, (40, 24, 48))
-        c.dot(ex, head_y - 1, (255, 255, 255))
-    c.dot(11, head_y + 2, (255, 150, 160))
-    c.dot(12, head_y + 2, (255, 170, 178))
-    c.dot(19, head_y + 2, (255, 150, 160))
-    c.dot(15, head_y + 2, (120, 50, 60))
+
+    for offset in (-0.42, 0.42):
+        a = phi + offset
+        if math.cos(a) > 0.35:
+            ex = int(round(hx - 0.5 + rx * 0.72 * math.sin(a)))
+            ey = int(round(hy))
+            c.rect(ex, ey, ex + 1, ey + 3, (30, 20, 40))
+            c.dot(ex, ey, (255, 255, 255))
+    for offset in (-1.0, 1.0):
+        a = phi + offset
+        if math.cos(a) > 0.15:
+            c.dot(int(round(hx - 0.5 + rx * 0.82 * math.sin(a))), int(round(hy + 3)), (255, 140, 150))
+    if fz > 0.3:
+        c.dot(int(round(hx - 0.5 + rx * 0.45 * fx)), int(round(hy + 4)), (150, 60, 60))
     return c
+
+
+def hero_sheet():
+    """8 rows (directions), columns: idle 0-1, walk 2-5."""
+    rows = []
+    for direction in range(8):
+        frames = [hero_frame(direction, idle=0), hero_frame(direction, idle=1)] + [hero_frame(direction, step=s) for s in range(4)]
+        rows.append(sheet(frames))
+    result = Image.new("RGBA", (rows[0].width, HERO_SIZE * 8))
+    for i, row in enumerate(rows):
+        result.paste(row, (0, i * HERO_SIZE))
+    return result
 
 
 def pickaxe():
@@ -254,6 +370,23 @@ def pickaxe():
         c.dot(4 + i, 13 - i, (186, 126, 80))
     c.poly([(6, 3), (10, 1), (15, 3), (15, 5), (11, 3.5), (8, 5)], (176, 196, 214))
     c.dot(11, 2, (240, 248, 255))
+    c.outline()
+    return c
+
+
+def campfire(step):
+    """A cosy campfire: crossed logs, a stone ring and a flickering flame."""
+    c = Canvas(26, 30)
+    for x in (4, 8, 13, 18, 22):
+        c.ball(x, 25, 2.6, 2, (170, 172, 190), highlight=False)
+    c.poly([(5, 22), (7, 20), (21, 25), (19, 27)], (150, 96, 64))
+    c.poly([(21, 22), (19, 20), (5, 25), (7, 27)], (176, 116, 76))
+    sway = [0, 1, -1][step]
+    tall = [0, 2, 1][step]
+    c.ball(13 + sway * 0.5, 17 - tall * 0.5, 5.4, 6.5 + tall * 0.5, (255, 120, 60), light=1.3, highlight=False)
+    c.ball(13 + sway, 18 - tall * 0.4, 3.6, 4.4 + tall * 0.3, (255, 190, 70), highlight=False)
+    c.ball(13 + sway, 20, 1.8, 2.3, (255, 246, 190), highlight=False)
+    c.poly([(13 + sway * 2, 6 - tall), (10, 14), (16, 14)], (255, 120, 60))
     c.outline()
     return c
 
@@ -280,6 +413,7 @@ def slime_frame(color, step):
     return c
 
 
+
 # MARK: - Resources
 
 
@@ -294,33 +428,6 @@ def tree(leaf, blossom=None):
         for x, y in [(9, 13), (17, 8), (20, 15), (12, 19), (15, 14)]:
             c.dot(x, y, blossom)
             c.dot(x + 1, y, shade(blossom, 1.2))
-    return c.outline()
-
-
-def pine():
-    c = Canvas(26, 36)
-    c.rect(11, 27, 15, 33, (140, 92, 64))
-    green = (70, 170, 120)
-    for top, bottom, half in [(4, 14, 6), (10, 21, 8), (16, 29, 10)]:
-        c.poly([(13, top), (13 + half, bottom), (13 - half, bottom)], green)
-        c.poly([(13, top), (13 + half, bottom), (13, bottom)], shade(green, 0.85))
-        c.poly([(13, top), (13 + half * 0.45, top + (bottom - top) * 0.45), (13 - half * 0.45, top + (bottom - top) * 0.45)], (250, 252, 255))
-    return c.outline()
-
-
-def palm():
-    c = Canvas(30, 36)
-    for i in range(20):
-        x = 14 + int(3 * math.sin(i / 7))
-        c.rect(x, 33 - i, x + 4, 34 - i, (196, 140, 86) if i % 3 else (160, 108, 70))
-    green = (80, 200, 110)
-    for angle in (-160, -120, -60, -20, -90):
-        a = math.radians(angle)
-        pts = [(16, 13), (16 + 13 * math.cos(a) - 2, 13 + 8 * math.sin(a) + 6), (16 + 13 * math.cos(a), 13 + 8 * math.sin(a) + 9)]
-        c.poly(pts, green)
-    c.ball(16, 13, 4, 3, green)
-    c.ball(14, 15, 1.6, 1.6, (150, 100, 60), highlight=False)
-    c.ball(18, 15, 1.6, 1.6, (150, 100, 60), highlight=False)
     return c.outline()
 
 
@@ -349,15 +456,6 @@ def rock(color, speck=None):
         for x, y in [(7, 13), (14, 12), (17, 15), (10, 9)]:
             c.rect(x, y, x + 2, y + 2, speck)
             c.dot(x, y, (255, 255, 230))
-    return c.outline()
-
-
-def crystal():
-    c = Canvas(22, 28)
-    for x, h, w, color in [(6, 12, 3, (170, 120, 255)), (15, 14, 3, (120, 220, 255)), (11, 22, 4, (210, 150, 255))]:
-        c.poly([(x - w, 25), (x - w, 25 - h + w), (x, 25 - h), (x + w, 25 - h + w), (x + w, 25)], color)
-        c.poly([(x, 25 - h), (x + w, 25 - h + w), (x + w, 25), (x, 25)], shade(color, 0.82))
-        c.dot(x - 1, 25 - h + w + 1, (255, 255, 255))
     return c.outline()
 
 
@@ -392,24 +490,6 @@ def mushroom():
         c.dot(int(x) + 1, int(y) - 2, (255, 255, 255))
     return c.outline()
 
-
-def ice():
-    c = Canvas(24, 22)
-    color = (170, 220, 255)
-    c.poly([(4, 18), (5, 8), (11, 3), (19, 6), (21, 17)], color)
-    c.poly([(11, 3), (19, 6), (21, 17), (12, 18)], shade(color, 0.85))
-    c.poly([(6, 9), (10, 5), (11, 10)], (240, 250, 255))
-    return c.outline()
-
-
-def shell():
-    c = Canvas(18, 14)
-    color = (255, 190, 170)
-    c.ball(9, 8, 6, 4.5, color)
-    for x in (6, 9, 12):
-        c.rect(x, 5, x + 1, 12, shade(color, 0.82))
-    c.rect(7, 11, 11, 13, shade(color, 0.9))
-    return c.outline()
 
 
 # MARK: - Items (12x12 icons used both as drops and in the menu)
@@ -466,7 +546,7 @@ def item_icon(kind):
     return c.outline()
 
 
-ITEMS = ["coin", "wood", "stone", "berry", "flower", "gold", "goo", "fruit", "ice", "mushroom", "crystal", "shell"]
+ITEMS = ["coin", "wood", "stone", "berry", "flower", "gold", "goo", "fruit", "mushroom"]
 
 
 def heart(full):
@@ -500,35 +580,35 @@ def lock():
     return c.outline()
 
 
-def app_icon(sprites):
-    size = 1024
-    art = Image.new("RGBA", (128, 128), (96, 196, 240, 255))
-    draw = ImageDraw.Draw(art)
-    for i in range(0, 128, 16):
-        draw.line([(0, i + 6), (128, i + 2)], fill=(120, 210, 246, 255))
-    land, (cx, cy) = sprites["island"]
-    small = land.image().resize((int(land.w * 0.55), int(land.h * 0.55)), Image.NEAREST)
-    art.alpha_composite(small, (64 - small.width // 2, 70 - small.height // 2))
-    art.alpha_composite(sprites["tree"].image(), (26, 36))
-    art.alpha_composite(sprites["slime"].image(), (82, 70))
-    hero = sprites["hero"].image().resize((48, 48), Image.NEAREST)
-    art.alpha_composite(hero, (40, 44))
-    art.resize((size, size), Image.NEAREST).convert("RGB").save(os.path.join(HERE, "..", "icon.png"))
+
+def app_icon(world_rgb, hero, slime, tree):
+    """Icon: a corner of the meadow with the hero, a tree and a slime."""
+    art = Image.fromarray(world_rgb[MAP_H // 2 - 64: MAP_H // 2 + 64, MAP_W // 2 - 64: MAP_W // 2 + 64].copy(), "RGB").convert("RGBA")
+    art.alpha_composite(tree.image(), (16, 26))
+    art.alpha_composite(slime.image(), (86, 74))
+    art.alpha_composite(hero.image().resize((56, 56), Image.NEAREST), (38, 40))
+    art.resize((1024, 1024), Image.NEAREST).convert("RGB").save(os.path.join(HERE, "..", "icon.png"))
 
 
 def main():
     os.makedirs(OUT, exist_ok=True)
-    first_island = None
-    for index, biome in enumerate(BIOMES):
-        canvas, center = island(biome, seed=100 + index)
-        save(canvas.image(), f"island_{index}.png")
-        first_island = first_island or (canvas, center)
-    for angle in (0, 60, 120):
-        save(bridge(angle).image(), f"bridge_{angle}.png")
+    tile, biome, rgb = paint_world()
+    anchors = []
+    for index in range(7):
+        top, edge, anchor = tile_images(index, tile, biome, rgb)
+        save(top, f"tile_{index}_top.png")
+        save(edge, f"tile_{index}_edge.png")
+        anchors.append(anchor)
+    print("tile corners", anchors, "size", top.size)
+    save(ghost_tile(), "tile_ghost.png")
+    cells = biome[BIOME_CELL // 2::BIOME_CELL, BIOME_CELL // 2::BIOME_CELL].astype(np.uint8)
+    with open(os.path.join(OUT, "biome_map.bin"), "wb") as f:
+        f.write(np.array([cells.shape[1], cells.shape[0]], "<u2").tobytes())
+        f.write(cells.tobytes())
 
-    hero = [player_frame(0, idle_phase=0), player_frame(0, idle_phase=1)] + [player_frame(s) for s in range(4)]
-    save(sheet(hero), "hero.png")
+    save(hero_sheet(), "hero.png")
     save(pickaxe().image(), "pickaxe.png")
+    save(sheet([campfire(s) for s in range(3)]), "campfire.png")
     rows = Image.new("RGBA", (22 * 4, 18 * len(SLIME_COLORS)))
     for row, color in enumerate(SLIME_COLORS):
         rows.paste(sheet([slime_frame(color, s) for s in range(4)]), (0, row * 18))
@@ -537,19 +617,13 @@ def main():
     resources = {
         "tree": tree((110, 206, 90)),
         "tree_pink": tree((255, 160, 200), blossom=(255, 255, 255)),
-        "tree_orange": tree((250, 150, 70), blossom=(255, 220, 110)),
-        "pine": pine(),
-        "palm": palm(),
         "cactus": cactus(),
         "rock": rock((176, 178, 196)),
         "rock_sand": rock((226, 176, 120)),
         "gold_ore": rock((160, 150, 170), speck=(255, 204, 60)),
-        "crystal": crystal(),
         "bush": bush((240, 60, 100)),
         "flowers": flowers(),
         "mushrooms": mushroom(),
-        "ice": ice(),
-        "shell": shell(),
     }
     for name, canvas in resources.items():
         save(canvas.image(), f"res_{name}.png")
@@ -562,32 +636,23 @@ def main():
     shadow = Canvas(16, 6)
     shadow.px[shadow.ellipse_mask(8, 3, 7.6, 2.6)] = (40, 30, 80, 70)
     save(shadow.image(), "shadow.png")
+    app_icon(rgb, hero_frame(1, idle=0), slime_frame(SLIME_COLORS[1], 0), resources["tree"])
 
-    app_icon({"island": first_island, "tree": resources["tree"], "slime": slime_frame(SLIME_COLORS[1], 0), "hero": hero[0]})
-
-    # Contact sheet for eyeballing the style.
-    preview = Image.new("RGBA", (640, 360), (86, 190, 236, 255))
-    x = 4
-    for i in range(3):
-        img = Image.open(os.path.join(OUT, f"island_{i}.png"))
-        preview.alpha_composite(img, (x, 4))
-        x += img.width + 4
-    x = 4
-    for name in list(resources) + ["pickaxe"]:
-        img = (resources[name].image() if name in resources else pickaxe().image())
-        preview.alpha_composite(img, (x, 250))
-        x += img.width + 2
-    preview.alpha_composite(sheet(hero), (4, 300))
-    preview.alpha_composite(rows.crop((0, 0, 88, 54)), (160, 290))
-    x = 260
-    for name in ITEMS:
-        preview.alpha_composite(item_icon(name).image(), (x, 300))
-        x += 14
-    preview.alpha_composite(heart(True).image(), (260, 320))
-    preview.alpha_composite(bag().image(), (276, 320))
-    preview.alpha_composite(lock().image(), (294, 320))
-    preview.alpha_composite(bridge(60).image(), (330, 300))
-    preview.resize((1280, 720), Image.NEAREST).save("/tmp/hex_preview.png")
+    # Previews for eyeballing: the whole land with everything unlocked, and the hero turning around.
+    world = Image.new("RGBA", (MAP_W, MAP_H), (92, 194, 240, 255))
+    for index in range(7):
+        _, edge, corner = tile_images(index, tile, biome, rgb)
+        world.alpha_composite(edge, (corner[0] + MAP_W // 2, MAP_H // 2 - corner[1]))
+    for index in range(7):
+        top, _, corner = tile_images(index, tile, biome, rgb)
+        world.alpha_composite(top, (corner[0] + MAP_W // 2, MAP_H // 2 - corner[1]))
+    world.save("/tmp/world_full.png")
+    world.resize((MAP_W // 2, MAP_H // 2), Image.NEAREST).save("/tmp/world_preview.png")
+    turn = Image.new("RGBA", (HERO_SIZE * 8 + 4, HERO_SIZE * 2 + 4), (124, 214, 96, 255))
+    for d in range(8):
+        turn.alpha_composite(hero_frame(d, idle=0).image(), (2 + d * HERO_SIZE, 2))
+        turn.alpha_composite(hero_frame(d, step=0).image(), (2 + d * HERO_SIZE, 2 + HERO_SIZE))
+    turn.resize((turn.width * 5, turn.height * 5), Image.NEAREST).save("/tmp/hero_turn.png")
 
 
 if __name__ == "__main__":
