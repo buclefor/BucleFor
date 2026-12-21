@@ -6,6 +6,11 @@ on:
     paths-ignore:
       - "**.md"
   workflow_dispatch:
+    inputs:
+      publish:
+        description: "Publish the IPAs as a new release (off = only check that everything builds)"
+        type: boolean
+        default: true
 
 permissions:
   contents: write
@@ -101,6 +106,8 @@ jobs:
 
   release:
     needs: build
+    # Manual runs can skip publishing to just check that every app compiles.
+    if: github.event_name != 'workflow_dispatch' || inputs.publish
     runs-on: ubuntu-latest
     steps:
       - name: Download every IPA
