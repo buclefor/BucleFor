@@ -21,9 +21,9 @@ enum Effects {
         context.fill(CGRect(x: x, y: y, width: size, height: size))
     }
 
-    static let shadow = render(16, 6) { context in
-        context.setFillColor(UIColor(white: 0, alpha: 0.35).cgColor)
-        context.fillEllipse(in: CGRect(x: 0, y: 0, width: 16, height: 6))
+    static let shadow = render(30, 10) { context in
+        context.setFillColor(UIColor(white: 0, alpha: 0.32).cgColor)
+        context.fillEllipse(in: CGRect(x: 0, y: 0, width: 30, height: 10))
     }
 
     static let pixel = render(2, 2) { context in
@@ -105,21 +105,21 @@ enum Effects {
     }
 }
 
-/// Frames cut from a sprite sheet made by tools/build_characters.py.
+/// Frames cut from a sprite sheet made by tools/render_people.py: 8 directions by N frames.
 struct SpriteSheet {
-    static let frameWidth: CGFloat = 24
-    static let frameHeight: CGFloat = 40
+    static let frameSize: CGFloat = 84
     let frames: [[SKTexture]]
 
     init(name: String) {
-        guard let sheet = TownMap.texture(name) else {
-            frames = Array(repeating: Array(repeating: SKTexture(), count: 8), count: 3)
+        guard let sheet = CityMap.texture(name) else {
+            frames = Array(repeating: [SKTexture()], count: 8)
             return
         }
         let size = sheet.size()
-        let unitWidth = Self.frameWidth / size.width, unitHeight = Self.frameHeight / size.height
-        frames = (0..<3).map { row in
-            (0..<8).map { column in
+        let columns = Int(size.width / Self.frameSize)
+        let unitWidth = Self.frameSize / size.width, unitHeight = Self.frameSize / size.height
+        frames = (0..<8).map { row in
+            (0..<columns).map { column in
                 let rect = CGRect(x: CGFloat(column) * unitWidth, y: 1 - CGFloat(row + 1) * unitHeight, width: unitWidth, height: unitHeight)
                 let texture = SKTexture(rect: rect, in: sheet)
                 texture.filteringMode = .nearest
@@ -128,16 +128,16 @@ struct SpriteSheet {
         }
     }
 
-    /// Row 0 faces the camera, row 1 faces away, row 2 faces right (mirrored for left).
-    func texture(for direction: CGVector, step: Int, action: Bool) -> (texture: SKTexture, mirrored: Bool) {
-        let row: Int
-        var mirrored = false
-        if abs(direction.dx) > abs(direction.dy) {
-            row = 2
-            mirrored = direction.dx < 0
-        } else {
-            row = direction.dy > 0 ? 1 : 0
-        }
-        return (frames[row][step % 4 + (action ? 4 : 0)], mirrored)
+    /// Row 0 faces the camera (south) and each next row turns 45 degrees toward the east.
+    static func direction(for vector: CGVector) -> Int {
+        // Screen y grows upward, so "south" is negative y.
+        let angle = atan2(vector.dx, -vector.dy)
+        let index = Int((angle / (.pi / 4)).rounded())
+        return (index + 8) % 8
+    }
+
+    func frame(direction: Int, column: Int) -> SKTexture {
+        let row = frames[direction % 8]
+        return row[min(max(column, 0), row.count - 1)]
     }
 }

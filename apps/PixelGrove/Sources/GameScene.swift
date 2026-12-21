@@ -4,23 +4,25 @@ import UIKit
 final class Zombie {
     let node = SKNode()
     let body = SKSpriteNode()
-    let style: Int
+    let sheet: Int
     var health = 3
-    var speed: CGFloat
-    var heading = CGVector(dx: 0, dy: -1)
-    var walkTime = CGFloat.random(in: 0...1)
+    let speed = CGFloat.random(in: 18...30)
+    var velocity = CGVector.zero
+    var direction = Int.random(in: 0..<8)
+    var stridePhase = CGFloat.random(in: 0...8)
+    var wanderHeading = CGFloat.random(in: 0...(2 * .pi))
+    var wanderTimer = CGFloat.random(in: 1...4)
     var attackCooldown: CGFloat = 0
     var isDead = false
 
-    init(position: CGPoint, style: Int) {
-        self.style = style
-        speed = CGFloat.random(in: 16...30)
+    init(position: CGPoint, sheet: Int) {
+        self.sheet = sheet
         node.position = position
         let shadow = SKSpriteNode(texture: Effects.shadow)
         shadow.position = CGPoint(x: 0, y: 1)
         node.addChild(shadow)
-        body.anchorPoint = CGPoint(x: 0.5, y: 0.04)
-        body.size = CGSize(width: SpriteSheet.frameWidth, height: SpriteSheet.frameHeight)
+        body.anchorPoint = CGPoint(x: 0.5, y: 10 / SpriteSheet.frameSize)
+        body.size = CGSize(width: SpriteSheet.frameSize, height: SpriteSheet.frameSize)
         node.addChild(body)
     }
 }
@@ -32,34 +34,44 @@ private struct Bullet {
 }
 
 final class GameScene: SKScene {
+    private enum HeroFrames {
+        static let walk = 0, walkAiming = 8, idle = 16, idleAiming = 17
+    }
+
+    private enum ZombieFrames {
+        static let walk = 0, death = 8, deathCount = 6
+    }
+
+    private let maxSpeed: CGFloat = 88
+    private let strideLength: CGFloat = 56  // distance covered by one full walk cycle
+    private let zombiePopulation = 14
+
     let state: GameState
-    private let map = TownMap()
+    private let map = CityMap()
     private let world = SKNode()
     private let cameraNode = SKCameraNode()
-    private var roofs: [SKSpriteNode] = []
-    private var roofAlpha: CGFloat = 1
+    private var canopies: [SKSpriteNode] = []
+    private var canopyAlpha: CGFloat = 1
 
     private let heroSheet = SpriteSheet(name: "hero")
     private let zombieSheets = (0..<3).map { SpriteSheet(name: "zombie_\($0)") }
     private let hero = SKNode()
     private let heroBody = SKSpriteNode()
-    private var heroFacing = CGVector(dx: 0, dy: -1)
-    private var heroWalk: CGFloat = 0
+    private var heroVelocity = CGVector.zero
+    private var heroDirection = 0
+    private var heroStride: CGFloat = 0
     private var health: CGFloat = 100
     private var hurtCooldown: CGFloat = 0
     private var aimTime: CGFloat = 0
     private var fireCooldown: CGFloat = 0
+    private var isDead = false
 
     private var zombies: [Zombie] = []
     private var bullets: [Bullet] = []
     private var decals: [SKNode] = []
     private var flowField: [Int32] = []
     private var flowTimer: CGFloat = 0
-    private var wave = 1
-    private var toSpawn = 0
-    private var spawnTimer: CGFloat = 0
-    private var waveDelay: CGFloat = 0
-    private var kills = 0
+    private var respawnTimers: [CGFloat] = []
 
     private var moveInput = CGVector.zero
     private var joystickTouch: UITouch?
@@ -90,18 +102,18 @@ final class GameScene: SKScene {
     override func didMove(to view: SKView) {
         guard !isSetUp else { return }
         isSetUp = true
-        backgroundColor = UIColor(red: 0.16, green: 0.13, blue: 0.11, alpha: 1)
+        backgroundColor = UIColor(red: 0.42, green: 0.41, blue: 0.4, alpha: 1)
         addChild(world)
         addChild(cameraNode)
         camera = cameraNode
-        roofs = map.addLayers(to: world, groundZ: 0, roofZ: 500)
+        canopies = map.addLayers(to: world, groundZ: 0, canopyZ: 500)
 
         hero.position = map.spawnPoint
         let shadow = SKSpriteNode(texture: Effects.shadow)
         shadow.position = CGPoint(x: 0, y: 1)
         hero.addChild(shadow)
-        heroBody.anchorPoint = CGPoint(x: 0.5, y: 0.04)
-        heroBody.size = CGSize(width: SpriteSheet.frameWidth, height: SpriteSheet.frameHeight)
+        heroBody.anchorPoint = CGPoint(x: 0.5, y: 10 / SpriteSheet.frameSize)
+        heroBody.size = CGSize(width: SpriteSheet.frameSize, height: SpriteSheet.frameSize)
         hero.addChild(heroBody)
         world.addChild(hero)
 
@@ -115,17 +127,16 @@ final class GameScene: SKScene {
             node.alpha = 0
             cameraNode.addChild(node)
         }
-        joystickRing.strokeColor = UIColor(white: 1, alpha: 0.35)
+        joystickRing.strokeColor = UIColor(white: 1, alpha: 0.3)
         joystickRing.lineWidth = 1.5
-        joystickRing.fillColor = UIColor(white: 1, alpha: 0.05)
+        joystickRing.fillColor = UIColor(white: 1, alpha: 0.04)
         joystickKnob.strokeColor = .clear
-        joystickKnob.fillColor = UIColor(white: 1, alpha: 0.45)
+        joystickKnob.fillColor = UIColor(white: 1, alpha: 0.4)
 
-        state.onStart = { [weak self] in self?.startGame() }
+        for _ in 0..<zombiePopulation { spawnZombie(minimumDistance: 420) }
         layout()
         cameraNode.position = hero.position
         updateHeroSprite()
-        publish()
     }
 
     override func didChangeSize(_ oldSize: CGSize) {
@@ -134,56 +145,12 @@ final class GameScene: SKScene {
     }
 
     private func layout() {
-        // Whole device pixels per art pixel keep the pixel art crisp; about 300 art pixels fit vertically.
+        // Whole device pixels per art pixel keep the pixel art crisp; about 400 art pixels fit vertically.
         let screenScale = view?.contentScaleFactor ?? UIScreen.main.scale
-        let pixelsPerArtPixel = max(1, (min(size.width, size.height) * screenScale / 300).rounded())
+        let pixelsPerArtPixel = max(1, (min(size.width, size.height) * screenScale / 400).rounded())
         cameraNode.setScale(screenScale / pixelsPerArtPixel)
-        // Overlay nodes are children of the camera, so they are sized in screen points.
         vignette.size = CGSize(width: size.width * 1.15, height: size.height * 1.15)
         damageFlash.size = size
-    }
-
-    // MARK: - Game flow
-
-    private func startGame() {
-        for zombie in zombies { zombie.node.removeFromParent() }
-        zombies.removeAll()
-        for bullet in bullets { bullet.node.removeFromParent() }
-        bullets.removeAll()
-        for decal in decals { decal.removeFromParent() }
-        decals.removeAll()
-        hero.position = map.spawnPoint
-        heroBody.removeAllActions()
-        heroBody.zRotation = 0
-        heroBody.alpha = 1
-        heroBody.colorBlendFactor = 0
-        health = 100
-        kills = 0
-        wave = 1
-        toSpawn = zombieCount(for: 1)
-        waveDelay = 1.5
-        state.phase = .playing
-        showBanner("Wave 1")
-        publish()
-    }
-
-    private func zombieCount(for wave: Int) -> Int { 5 + wave * 3 }
-
-    private func showBanner(_ text: String) {
-        state.waveBanner = text
-        run(.wait(forDuration: 2.2)) { [weak self] in
-            if self?.state.waveBanner == text { self?.state.waveBanner = nil }
-        }
-    }
-
-    private func gameOver() {
-        state.phase = .gameOver
-        moveInput = .zero
-        joystickTouch = nil
-        heroBody.run(.group([.rotate(toAngle: .pi / 2, duration: 0.3), .fadeAlpha(to: 0.6, duration: 0.3)]))
-        addDecal(at: hero.position, scale: 1.6)
-        UINotificationFeedbackGenerator().notificationOccurred(.error)
-        publish()
     }
 
     // MARK: - Loop
@@ -191,22 +158,20 @@ final class GameScene: SKScene {
     override func update(_ currentTime: TimeInterval) {
         let dt = lastUpdate == 0 ? 0 : CGFloat(min(currentTime - lastUpdate, 1.0 / 30))
         lastUpdate = currentTime
-        let isPlaying = state.phase == .playing
-
-        if isPlaying {
+        if !isDead {
             updateHero(dt)
-            updateWaves(dt)
-            updateZombies(dt)
             autoShoot(dt)
         }
+        updateZombies(dt)
+        updateRespawns(dt)
         updateBullets(dt)
-        updateRoofs(dt)
+        updateCanopies(dt)
         updateCamera(dt)
 
         publishTimer += dt
         if publishTimer > 0.1 {
             publishTimer = 0
-            publish()
+            if state.health != health / 100 { state.health = health / 100 }
         }
     }
 
@@ -215,24 +180,31 @@ final class GameScene: SKScene {
     private func updateHero(_ dt: CGFloat) {
         hurtCooldown = max(0, hurtCooldown - dt)
         aimTime = max(0, aimTime - dt)
-        let length = hypot(moveInput.dx, moveInput.dy)
-        let speed: CGFloat = 78
-        if length > 0.05 {
-            move(hero, by: CGVector(dx: moveInput.dx * speed * dt, dy: moveInput.dy * speed * dt), radius: 4)
-            heroWalk += dt * (4 + 6 * length)
-            if aimTime == 0 { heroFacing = moveInput }
-        } else {
-            heroWalk = 0
+        // Ease toward the joystick velocity so starts, stops and turns feel smooth.
+        let target = CGVector(dx: moveInput.dx * maxSpeed, dy: moveInput.dy * maxSpeed)
+        let response = min(1, dt * (hypot(target.dx, target.dy) > 1 ? 9 : 12))
+        heroVelocity.dx += (target.dx - heroVelocity.dx) * response
+        heroVelocity.dy += (target.dy - heroVelocity.dy) * response
+        let before = hero.position
+        move(hero, by: CGVector(dx: heroVelocity.dx * dt, dy: heroVelocity.dy * dt), radius: 7)
+        let travelled = hypot(hero.position.x - before.x, hero.position.y - before.y)
+        heroStride = (heroStride + travelled / strideLength * 8).truncatingRemainder(dividingBy: 8)
+        if aimTime == 0 && hypot(heroVelocity.dx, heroVelocity.dy) > 12 {
+            heroDirection = SpriteSheet.direction(for: heroVelocity)
         }
-        updateHeroSprite()
+        updateHeroSprite(isMoving: travelled / max(dt, 0.001) > 8)
         hero.zPosition = depth(hero.position.y)
     }
 
-    private func updateHeroSprite() {
-        let step = heroWalk == 0 ? 0 : Int(heroWalk) % 4
-        let frame = heroSheet.texture(for: heroFacing, step: step, action: aimTime > 0)
-        heroBody.texture = frame.texture
-        heroBody.xScale = frame.mirrored ? -1 : 1
+    private func updateHeroSprite(isMoving: Bool = false) {
+        let aiming = aimTime > 0
+        let column: Int
+        if isMoving {
+            column = (aiming ? HeroFrames.walkAiming : HeroFrames.walk) + Int(heroStride) % 8
+        } else {
+            column = aiming ? HeroFrames.idleAiming : HeroFrames.idle
+        }
+        heroBody.texture = heroSheet.frame(direction: heroDirection, column: column)
     }
 
     private func move(_ node: SKNode, by delta: CGVector, radius: CGFloat) {
@@ -244,19 +216,19 @@ final class GameScene: SKScene {
         node.position = position
     }
 
-    private func updateRoofs(_ dt: CGFloat) {
-        // Roofs and canopies turn see-through while the hero walks behind them.
-        let target: CGFloat = map.isUnderRoof(CGPoint(x: hero.position.x, y: hero.position.y + 12)) ? 0.45 : 1
-        roofAlpha += (target - roofAlpha) * min(1, dt * 8)
-        for roof in roofs { roof.alpha = roofAlpha }
+    private func updateCanopies(_ dt: CGFloat) {
+        // Tree tops turn see-through while the hero walks underneath them.
+        let target: CGFloat = map.isUnderCanopy(CGPoint(x: hero.position.x, y: hero.position.y + 30)) ? 0.5 : 1
+        canopyAlpha += (target - canopyAlpha) * min(1, dt * 8)
+        for canopy in canopies { canopy.alpha = canopyAlpha }
     }
 
     private func updateCamera(_ dt: CGFloat) {
         let viewWidth = size.width * cameraNode.xScale, viewHeight = size.height * cameraNode.yScale
-        var target = CGPoint(x: hero.position.x + heroFacing.dx * 20, y: hero.position.y + 20 + heroFacing.dy * 14)
+        var target = CGPoint(x: hero.position.x + heroVelocity.dx * 0.35, y: hero.position.y + 30 + heroVelocity.dy * 0.35)
         target.x = min(max(target.x, viewWidth / 2), map.width - viewWidth / 2)
         target.y = min(max(target.y, viewHeight / 2), map.height - viewHeight / 2)
-        let blend = min(1, dt * 5)
+        let blend = min(1, dt * 4)
         var position = CGPoint(x: cameraNode.position.x + (target.x - cameraNode.position.x) * blend,
                                y: cameraNode.position.y + (target.y - cameraNode.position.y) * blend)
         if shakeTime > 0 {
@@ -267,156 +239,181 @@ final class GameScene: SKScene {
         cameraNode.position = position
     }
 
-    // MARK: - Waves and zombies
+    // MARK: - Zombies
 
-    private func updateWaves(_ dt: CGFloat) {
-        if waveDelay > 0 {
-            waveDelay -= dt
-            return
-        }
-        spawnTimer -= dt
-        if toSpawn > 0 && spawnTimer <= 0 && zombies.count < 28 {
-            spawnTimer = max(0.25, 0.9 - CGFloat(wave) * 0.05)
-            if let point = map.randomStreetPoint(awayFrom: hero.position, minimum: 200, maximum: 420) {
-                spawnZombie(at: point)
-                toSpawn -= 1
-            }
-        }
-        if toSpawn == 0 && zombies.allSatisfy({ $0.isDead }) {
-            wave += 1
-            toSpawn = zombieCount(for: wave)
-            waveDelay = 3
-            showBanner("Wave \(wave)")
-            UINotificationFeedbackGenerator().notificationOccurred(.success)
-        }
-    }
-
-    private func spawnZombie(at point: CGPoint) {
-        let zombie = Zombie(position: point, style: Int.random(in: 0..<zombieSheets.count))
-        zombie.speed += CGFloat(min(wave, 10)) * 1.2
-        zombie.health = 3 + wave / 3
+    private func spawnZombie(minimumDistance: CGFloat) {
+        guard let point = map.randomStreetPoint(awayFrom: hero.position, minimum: minimumDistance) else { return }
+        let zombie = Zombie(position: point, sheet: Int.random(in: 0..<zombieSheets.count))
         zombie.node.alpha = 0
-        zombie.node.run(.fadeIn(withDuration: 0.6))
+        zombie.node.run(.fadeIn(withDuration: 1))
         world.addChild(zombie.node)
         zombies.append(zombie)
+    }
+
+    /// Fallen zombies are replaced by new ones far from the hero, so the streets never empty out.
+    private func updateRespawns(_ dt: CGFloat) {
+        respawnTimers = respawnTimers.map { $0 - dt }
+        while let first = respawnTimers.first, first <= 0 {
+            respawnTimers.removeFirst()
+            spawnZombie(minimumDistance: 520)
+        }
     }
 
     private func updateZombies(_ dt: CGFloat) {
         flowTimer -= dt
         if flowTimer <= 0 {
-            flowTimer = 0.35
+            flowTimer = 0.4
             flowField = map.flowField(toward: hero.position)
         }
-        let living = zombies.filter { !$0.isDead }
-        for zombie in living {
+        for zombie in zombies where !zombie.isDead {
             let position = zombie.node.position
             let toHero = CGVector(dx: hero.position.x - position.x, dy: hero.position.y - position.y)
             let distance = hypot(toHero.dx, toHero.dy)
-            var desired = steeringDirection(from: position, toHero: toHero, distance: distance)
+            let isChasing = !isDead && (distance < 140 || (distance < 320 && map.hasLineOfSight(from: position, to: hero.position)))
 
-            // Keep a little space between zombies so they crowd instead of stacking.
-            for other in living where other !== zombie {
+            var desired: CGVector
+            var speed = zombie.speed
+            if isChasing {
+                desired = chaseDirection(from: position, toHero: toHero, distance: distance)
+                speed *= distance < 60 ? 1.25 : 1.1
+            } else {
+                zombie.wanderTimer -= dt
+                if zombie.wanderTimer <= 0 {
+                    zombie.wanderTimer = CGFloat.random(in: 2...5)
+                    zombie.wanderHeading += CGFloat.random(in: -1.5...1.5)
+                }
+                desired = CGVector(dx: cos(zombie.wanderHeading), dy: sin(zombie.wanderHeading))
+                speed *= 0.45
+            }
+            for other in zombies where other !== zombie && !other.isDead {
                 let dx = position.x - other.node.position.x, dy = position.y - other.node.position.y
                 let gap = hypot(dx, dy)
-                if gap > 0.01 && gap < 10 {
-                    desired.dx += dx / gap * 0.6
-                    desired.dy += dy / gap * 0.6
+                if gap > 0.01 && gap < 22 {
+                    desired.dx += dx / gap * 0.8
+                    desired.dy += dy / gap * 0.8
                 }
             }
             let length = max(hypot(desired.dx, desired.dy), 0.001)
-            let lunge: CGFloat = distance < 40 ? 1.35 : 1
-            let step = zombie.speed * lunge * dt
-            move(zombie.node, by: CGVector(dx: desired.dx / length * step, dy: desired.dy / length * step), radius: 4)
-            zombie.heading = distance < 60 ? toHero : CGVector(dx: desired.dx, dy: desired.dy)
-            zombie.walkTime += dt * zombie.speed / 7
-            let frame = zombieSheets[zombie.style].texture(for: zombie.heading, step: Int(zombie.walkTime), action: distance < 40)
-            zombie.body.texture = frame.texture
-            zombie.body.xScale = frame.mirrored ? -1 : 1
+            let target = CGVector(dx: desired.dx / length * speed, dy: desired.dy / length * speed)
+            zombie.velocity.dx += (target.dx - zombie.velocity.dx) * min(1, dt * 4)
+            zombie.velocity.dy += (target.dy - zombie.velocity.dy) * min(1, dt * 4)
+            move(zombie.node, by: CGVector(dx: zombie.velocity.dx * dt, dy: zombie.velocity.dy * dt), radius: 7)
+            let travelled = hypot(zombie.node.position.x - position.x, zombie.node.position.y - position.y)
+            if !isChasing && travelled < 0.05 * speed * dt { zombie.wanderHeading += .pi * 0.75 }  // bumped into something
+            zombie.stridePhase = (zombie.stridePhase + travelled / 40 * 8).truncatingRemainder(dividingBy: 8)
+            if hypot(zombie.velocity.dx, zombie.velocity.dy) > 3 {
+                zombie.direction = SpriteSheet.direction(for: isChasing && distance < 80 ? toHero : zombie.velocity)
+            }
+            zombie.body.texture = zombieSheets[zombie.sheet].frame(direction: zombie.direction, column: ZombieFrames.walk + Int(zombie.stridePhase) % 8)
             zombie.node.zPosition = depth(zombie.node.position.y)
 
             zombie.attackCooldown = max(0, zombie.attackCooldown - dt)
-            if distance < 11 && zombie.attackCooldown == 0 && hurtCooldown == 0 {
-                zombie.attackCooldown = 0.9
+            if !isDead && distance < 18 && zombie.attackCooldown == 0 && hurtCooldown == 0 {
+                zombie.attackCooldown = 1
                 hurtHero(from: position)
             }
         }
     }
 
-    private func steeringDirection(from position: CGPoint, toHero: CGVector, distance: CGFloat) -> CGVector {
-        if distance < 70 && map.hasLineOfSight(from: position, to: hero.position) { return toHero }
-        let here = map.cell(at: position)
+    private func chaseDirection(from position: CGPoint, toHero: CGVector, distance: CGFloat) -> CGVector {
+        if distance < 90 && map.hasLineOfSight(from: position, to: hero.position) { return toHero }
         guard flowField.count == map.columns * map.rows else { return toHero }
+        let here = map.cell(at: position)
         var best: (column: Int, row: Int)?
         var bestValue = Int32.max
         for dr in -1...1 {
             for dc in -1...1 where dc != 0 || dr != 0 {
                 let c = here.column + dc, r = here.row + dr
                 guard c >= 0, r >= 0, c < map.columns, r < map.rows else { continue }
-                let value = flowField[r * map.columns + c]
-                // Diagonal steps need both side cells open, so zombies do not cut corners.
                 if dc != 0 && dr != 0 && (map.isBlocked(column: here.column + dc, row: here.row) || map.isBlocked(column: here.column, row: here.row + dr)) { continue }
+                let value = flowField[r * map.columns + c]
                 if value >= 0 && value < bestValue {
                     bestValue = value
                     best = (c, r)
                 }
             }
         }
-        guard let target = best else { return toHero }
-        let point = map.center(column: target.column, row: target.row)
+        guard let next = best else { return toHero }
+        let point = map.center(column: next.column, row: next.row)
         return CGVector(dx: point.x - position.x, dy: point.y - position.y)
     }
 
     private func hurtHero(from source: CGPoint) {
-        health -= 12
-        hurtCooldown = 0.35
+        health = max(0, health - 12)
+        hurtCooldown = 0.4
         let away = CGVector(dx: hero.position.x - source.x, dy: hero.position.y - source.y)
         let length = max(hypot(away.dx, away.dy), 0.001)
-        move(hero, by: CGVector(dx: away.dx / length * 6, dy: away.dy / length * 6), radius: 4)
-        heroBody.run(.sequence([.colorize(with: .red, colorBlendFactor: 0.7, duration: 0), .wait(forDuration: 0.1), .colorize(withColorBlendFactor: 0, duration: 0.1)]))
+        heroVelocity = CGVector(dx: away.dx / length * 140, dy: away.dy / length * 140)
+        heroBody.run(.sequence([.colorize(with: .red, colorBlendFactor: 0.6, duration: 0), .wait(forDuration: 0.12), .colorize(withColorBlendFactor: 0, duration: 0.12)]))
         damageFlash.removeAllActions()
-        damageFlash.alpha = 0.22
-        damageFlash.run(.fadeOut(withDuration: 0.35))
+        damageFlash.alpha = 0.2
+        damageFlash.run(.fadeOut(withDuration: 0.4))
         shakeTime = 0.2
         UIImpactFeedbackGenerator(style: .heavy).impactOccurred()
-        world.addChild(Effects.burst(at: CGPoint(x: hero.position.x, y: hero.position.y + 18), colors: [UIColor(red: 0.6, green: 0.05, blue: 0.05, alpha: 1)], count: 10, speed: 40, z: 300))
-        if health <= 0 {
-            health = 0
-            gameOver()
+        world.addChild(Effects.burst(at: CGPoint(x: hero.position.x, y: hero.position.y + 40), colors: [UIColor(red: 0.6, green: 0.05, blue: 0.05, alpha: 1)], count: 12, speed: 45, z: 300))
+        if health <= 0 { heroDied() }
+    }
+
+    private func heroDied() {
+        isDead = true
+        state.isDead = true
+        moveInput = .zero
+        heroVelocity = .zero
+        joystickTouch = nil
+        heroBody.run(.fadeAlpha(to: 0.3, duration: 0.6))
+        addDecal(at: hero.position, scale: 1.8)
+        UINotificationFeedbackGenerator().notificationOccurred(.error)
+        run(.wait(forDuration: 2.5)) { [weak self] in self?.respawnHero() }
+    }
+
+    private func respawnHero() {
+        hero.position = map.spawnPoint
+        cameraNode.position = hero.position
+        health = 100
+        isDead = false
+        state.isDead = false
+        heroBody.removeAllActions()
+        heroBody.alpha = 1
+        heroBody.colorBlendFactor = 0
+        for zombie in zombies where !zombie.isDead && hypot(zombie.node.position.x - hero.position.x, zombie.node.position.y - hero.position.y) < 400 {
+            zombie.node.removeFromParent()
+            respawnTimers.append(2)
         }
+        zombies.removeAll { $0.node.parent == nil }
     }
 
     // MARK: - Shooting
 
-    /// Fires automatically at the closest zombie the hero can see; the pistol never runs out.
+    /// Fires automatically at the closest zombie in sight; the pistol never runs out.
     private func autoShoot(_ dt: CGFloat) {
         fireCooldown = max(0, fireCooldown - dt)
         guard fireCooldown == 0 else { return }
-        let eye = CGPoint(x: hero.position.x, y: hero.position.y + 6)
+        let eye = CGPoint(x: hero.position.x, y: hero.position.y + 8)
         var target: Zombie?
-        var bestDistance: CGFloat = 200
+        var bestDistance: CGFloat = 230
         for zombie in zombies where !zombie.isDead {
             let d = hypot(zombie.node.position.x - hero.position.x, zombie.node.position.y - hero.position.y)
-            if d < bestDistance && map.hasLineOfSight(from: eye, to: CGPoint(x: zombie.node.position.x, y: zombie.node.position.y + 6)) {
+            if d < bestDistance && map.hasLineOfSight(from: eye, to: CGPoint(x: zombie.node.position.x, y: zombie.node.position.y + 8)) {
                 bestDistance = d
                 target = zombie
             }
         }
         guard let zombie = target else { return }
-        fireCooldown = 0.3
-        aimTime = 0.45
+        fireCooldown = 0.32
+        aimTime = 0.5
+        let toTarget = CGVector(dx: zombie.node.position.x - hero.position.x, dy: zombie.node.position.y - hero.position.y)
+        heroDirection = SpriteSheet.direction(for: toTarget)
+        updateHeroSprite(isMoving: hypot(heroVelocity.dx, heroVelocity.dy) > 8)
 
-        let aimPoint = CGPoint(x: zombie.node.position.x, y: zombie.node.position.y + 16)
-        heroFacing = CGVector(dx: aimPoint.x - hero.position.x, dy: aimPoint.y - hero.position.y - 16)
-        updateHeroSprite()
         let muzzle = muzzlePoint()
+        let aimPoint = CGPoint(x: zombie.node.position.x, y: zombie.node.position.y + 34)
         let dx = aimPoint.x - muzzle.x, dy = aimPoint.y - muzzle.y
         let length = max(hypot(dx, dy), 0.001)
-        let direction = CGVector(dx: dx / length, dy: dy / length)
-        let spread = CGFloat.random(in: -0.04...0.04)
-        let velocity = CGVector(dx: (direction.dx * cos(spread) - direction.dy * sin(spread)) * 620,
-                                dy: (direction.dx * sin(spread) + direction.dy * cos(spread)) * 620)
+        let spread = CGFloat.random(in: -0.03...0.03)
+        let velocity = CGVector(dx: (dx * cos(spread) - dy * sin(spread)) / length * 700,
+                                dy: (dx * sin(spread) + dy * cos(spread)) / length * 700)
 
-        let tracer = SKSpriteNode(color: UIColor(red: 1, green: 0.93, blue: 0.6, alpha: 1), size: CGSize(width: 7, height: 1.2))
+        let tracer = SKSpriteNode(color: UIColor(red: 1, green: 0.93, blue: 0.62, alpha: 1), size: CGSize(width: 10, height: 1.5))
         tracer.position = muzzle
         tracer.zRotation = atan2(velocity.dy, velocity.dx)
         tracer.zPosition = 400
@@ -428,36 +425,36 @@ final class GameScene: SKScene {
         flash.position = muzzle
         flash.zPosition = 401
         flash.blendMode = .add
+        flash.setScale(1.4)
         flash.zRotation = CGFloat.random(in: 0...(.pi))
         world.addChild(flash)
-        flash.run(.sequence([.wait(forDuration: 0.04), .removeFromParent()]))
+        flash.run(.sequence([.wait(forDuration: 0.045), .removeFromParent()]))
         let glow = SKSpriteNode(texture: Effects.glow)
         glow.position = muzzle
         glow.zPosition = 399
         glow.blendMode = .add
-        glow.setScale(1.6)
+        glow.setScale(2.4)
         world.addChild(glow)
         glow.run(.sequence([.fadeOut(withDuration: 0.12), .removeFromParent()]))
 
-        let casing = SKSpriteNode(color: UIColor(red: 0.9, green: 0.72, blue: 0.3, alpha: 1), size: CGSize(width: 1, height: 1))
-        casing.position = CGPoint(x: hero.position.x, y: hero.position.y + 20)
+        let casing = SKSpriteNode(color: UIColor(red: 0.9, green: 0.72, blue: 0.3, alpha: 1), size: CGSize(width: 2, height: 1))
+        casing.position = CGPoint(x: hero.position.x, y: hero.position.y + 40)
         casing.zPosition = hero.zPosition + 0.001
         world.addChild(casing)
-        let side: CGFloat = heroFacing.dx >= 0 ? -1 : 1
+        let side: CGFloat = toTarget.dx >= 0 ? -1 : 1
         casing.run(.sequence([
-            .group([.moveBy(x: side * CGFloat.random(in: 6...10), y: -18, duration: 0.3), .rotate(byAngle: 6, duration: 0.3)]),
-            .wait(forDuration: 1.5), .fadeOut(withDuration: 0.5), .removeFromParent()
+            .group([.moveBy(x: side * CGFloat.random(in: 8...14), y: -36, duration: 0.35), .rotate(byAngle: 8, duration: 0.35)]),
+            .wait(forDuration: 2), .fadeOut(withDuration: 0.5), .removeFromParent()
         ]))
-        shakeTime = max(shakeTime, 0.05)
-        haptics.impactOccurred(intensity: 0.45)
+        shakeTime = max(shakeTime, 0.04)
+        haptics.impactOccurred(intensity: 0.4)
     }
 
+    /// Where the pistol barrel is for each of the eight aiming directions.
     private func muzzlePoint() -> CGPoint {
-        let p = hero.position
-        if abs(heroFacing.dx) > abs(heroFacing.dy) {
-            return CGPoint(x: p.x + (heroFacing.dx > 0 ? 12 : -12), y: p.y + 25)
-        }
-        return heroFacing.dy > 0 ? CGPoint(x: p.x + 5, y: p.y + 34) : CGPoint(x: p.x - 0.5, y: p.y + 13)
+        let angle = CGFloat(heroDirection) * .pi / 4
+        let screen = CGVector(dx: sin(angle), dy: -cos(angle))
+        return CGPoint(x: hero.position.x + screen.dx * 30, y: hero.position.y + 44 + screen.dy * 16)
     }
 
     private func updateBullets(_ dt: CGFloat) {
@@ -467,15 +464,15 @@ final class GameScene: SKScene {
             let start = bullet.node.position
             var hit = false
             // Sub-steps so fast bullets never skip over a zombie or a thin wall.
-            for step in 1...4 {
-                let t = CGFloat(step) / 4
+            for step in 1...5 {
+                let t = CGFloat(step) / 5
                 let point = CGPoint(x: start.x + bullet.velocity.dx * dt * t, y: start.y + bullet.velocity.dy * dt * t)
-                if let zombie = zombies.first(where: { !$0.isDead && abs($0.node.position.x - point.x) < 6 && point.y - $0.node.position.y > 2 && point.y - $0.node.position.y < 34 }) {
+                if let zombie = zombies.first(where: { !$0.isDead && abs($0.node.position.x - point.x) < 11 && point.y - $0.node.position.y > 4 && point.y - $0.node.position.y < 62 }) {
                     damage(zombie, direction: bullet.velocity, at: point)
                     hit = true
                     break
                 }
-                if map.isBlocked(CGPoint(x: point.x, y: point.y - 14)) {
+                if map.isBlocked(CGPoint(x: point.x, y: point.y - 34)) {
                     world.addChild(Effects.burst(at: point, colors: [.white, UIColor(white: 0.6, alpha: 1)], count: 6, speed: 50, z: 450))
                     hit = true
                     break
@@ -494,29 +491,26 @@ final class GameScene: SKScene {
     private func damage(_ zombie: Zombie, direction: CGVector, at point: CGPoint) {
         zombie.health -= 1
         let length = max(hypot(direction.dx, direction.dy), 0.001)
-        let push = CGVector(dx: direction.dx / length * 5, dy: direction.dy / length * 5)
-        move(zombie.node, by: push, radius: 4)
-        zombie.body.run(.sequence([.colorize(with: UIColor(red: 1, green: 0.35, blue: 0.3, alpha: 1), colorBlendFactor: 0.85, duration: 0), .wait(forDuration: 0.06), .colorize(withColorBlendFactor: 0, duration: 0.08)]))
-        let angle = atan2(direction.dy, direction.dx)
+        zombie.velocity = CGVector(dx: direction.dx / length * 60, dy: direction.dy / length * 60)
+        zombie.body.run(.sequence([.colorize(with: UIColor(red: 1, green: 0.35, blue: 0.3, alpha: 1), colorBlendFactor: 0.75, duration: 0),
+                                   .wait(forDuration: 0.06), .colorize(withColorBlendFactor: 0, duration: 0.1)]))
         world.addChild(Effects.burst(at: point, colors: [UIColor(red: 0.75, green: 0.08, blue: 0.08, alpha: 1), UIColor(red: 0.35, green: 0.02, blue: 0.02, alpha: 1)],
-                                     count: 14, speed: 70, angle: angle, spread: 1.2, z: 450))
-        if Int.random(in: 0..<2) == 0 { addDecal(at: CGPoint(x: zombie.node.position.x + push.dx * 2, y: zombie.node.position.y + push.dy * 2), scale: 0.6) }
+                                     count: 16, speed: 80, angle: atan2(direction.dy, direction.dx), spread: 1.1, z: 450))
+        if Bool.random() { addDecal(at: CGPoint(x: zombie.node.position.x + direction.dx / length * 10, y: zombie.node.position.y + direction.dy / length * 6), scale: 0.8) }
         guard zombie.health <= 0 else { return }
 
         zombie.isDead = true
-        kills += 1
-        zombies.removeAll { $0 === zombie }
-        let fallSide: CGFloat = direction.dx >= 0 ? -1 : 1
         zombie.body.removeAllActions()
         zombie.body.colorBlendFactor = 0
-        addDecal(at: zombie.node.position, scale: 1.3)
+        // Fall away from the shot: face the shooter, then play the falling frames.
+        zombie.direction = SpriteSheet.direction(for: CGVector(dx: -direction.dx, dy: -direction.dy))
+        let frames = (0..<ZombieFrames.deathCount).map { zombieSheets[zombie.sheet].frame(direction: zombie.direction, column: ZombieFrames.death + $0) }
+        zombie.body.run(.sequence([.animate(with: frames, timePerFrame: 0.07), .wait(forDuration: 8), .fadeOut(withDuration: 1.5)]))
+        zombie.node.run(.sequence([.wait(forDuration: 0.4), .run { [weak self] in self?.addDecal(at: zombie.node.position, scale: 1.6) }, .wait(forDuration: 9.2), .removeFromParent()]))
         zombie.node.zPosition = 3
-        zombie.body.run(.sequence([
-            .group([.rotate(toAngle: fallSide * .pi / 2, duration: 0.22), .colorize(with: .black, colorBlendFactor: 0.35, duration: 0.22)]),
-            .wait(forDuration: 5), .fadeOut(withDuration: 1)
-        ]))
-        zombie.node.run(.sequence([.wait(forDuration: 6.1), .removeFromParent()]))
-        shakeTime = max(shakeTime, 0.1)
+        run(.wait(forDuration: 10)) { [weak self] in self?.zombies.removeAll { $0 === zombie } }
+        respawnTimers.append(8)
+        shakeTime = max(shakeTime, 0.08)
         haptics.impactOccurred(intensity: 0.8)
     }
 
@@ -529,25 +523,13 @@ final class GameScene: SKScene {
         world.addChild(splat)
         decals.append(splat)
         splat.run(.sequence([.wait(forDuration: 40), .fadeOut(withDuration: 3), .removeFromParent()]))
-        if decals.count > 90 { decals.removeFirst().removeFromParent() }
-    }
-
-    // MARK: - Interface state
-
-    private func publish() {
-        state.health = health / 100
-        state.kills = kills
-        state.wave = wave
-        state.playerOnMap = CGPoint(x: hero.position.x / map.width, y: 1 - hero.position.y / map.height)
-        state.zombiesOnMap = zombies.filter { !$0.isDead }.map { CGPoint(x: $0.node.position.x / map.width, y: 1 - $0.node.position.y / map.height) }
-        let street = map.streetName(near: hero.position)
-        if street != state.streetName { state.streetName = street }
+        if decals.count > 80 { decals.removeFirst().removeFromParent() }
     }
 
     // MARK: - Touch controls
 
     override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent?) {
-        guard state.phase == .playing, joystickTouch == nil, let touch = touches.first else { return }
+        guard !isDead, joystickTouch == nil, let touch = touches.first else { return }
         let point = touch.location(in: cameraNode)
         joystickTouch = touch
         joystickOrigin = point
@@ -566,7 +548,8 @@ final class GameScene: SKScene {
         let radius: CGFloat = 44
         if length > radius { offset = CGVector(dx: offset.dx / length * radius, dy: offset.dy / length * radius) }
         joystickKnob.position = CGPoint(x: joystickOrigin.x + offset.dx, y: joystickOrigin.y + offset.dy)
-        moveInput = length < 6 ? .zero : CGVector(dx: offset.dx / radius, dy: offset.dy / radius)
+        // Analog: a short drag walks slowly, a full drag walks at full speed.
+        moveInput = length < 5 ? .zero : CGVector(dx: offset.dx / radius, dy: offset.dy / radius)
     }
 
     override func touchesEnded(_ touches: Set<UITouch>, with event: UIEvent?) {
