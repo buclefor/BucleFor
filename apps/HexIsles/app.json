@@ -1,0 +1,19 @@
+{
+  "name": "HexIsles",
+  "displayName": "Hex Isles",
+  "bundleId": "com.codigoneo.hexisles",
+  "version": "0.1",
+  "minimumOS": "15.0",
+  "infoPlist": {
+    "UIStatusBarHidden": true,
+    "UIRequiresFullScreen": true,
+    "UISupportedInterfaceOrientations": [
+      "UIInterfaceOrientationLandscapeRight",
+      "UIInterfaceOrientationLandscapeLeft"
+    ],
+    "UISupportedInterfaceOrientations~ipad": [
+      "UIInterfaceOrientationLandscapeRight",
+      "UIInterfaceOrientationLandscapeLeft"
+    ]
+  }
+}
