@@ -270,7 +270,11 @@ BOOT = (101, 62, 30)
 HERO_SIZE = 28
 
 
-def hero_frame(direction, step=None, idle=0):
+HERO_LOOK = dict(hair=HAIR, skin=SKIN, scarf=SCARF, tunic=TUNIC, belt=BELT, boot=BOOT)
+MERCHANT_LOOK = dict(hair=(226, 226, 236), skin=(240, 190, 150), scarf=(255, 196, 70), tunic=(150, 92, 206), belt=(120, 70, 40), boot=(80, 52, 40))
+
+
+def hero_frame(direction, step=None, idle=0, look=HERO_LOOK):
     """One frame of the hero facing direction*45 degrees (0 = towards the camera, 2 = right).
 
     The body is built from simple 3D parts so all eight directions stay consistent.
@@ -302,18 +306,18 @@ def hero_frame(direction, step=None, idle=0):
 
     for _, kind, x, y in parts:
         if kind == "foot":
-            c.ball(x, y, 2.3, 1.7, BOOT, highlight=False)
+            c.ball(x, y, 2.3, 1.7, look["boot"], highlight=False)
         elif kind == "arm":
-            c.ball(x, y, 1.5, 2.1, TUNIC, highlight=False)
-            c.dot(int(x), int(y + 2), SKIN)
+            c.ball(x, y, 1.5, 2.1, look["tunic"], highlight=False)
+            c.dot(int(x), int(y + 2), look["skin"])
         elif kind == "tail":
-            c.rect(int(round(x)) - 1, int(y), int(round(x)) + 1, int(y) + 4, shade(SCARF, 0.85))
+            c.rect(int(round(x)) - 1, int(y), int(round(x)) + 1, int(y) + 4, shade(look["scarf"], 0.85))
         elif kind == "torso":
-            body = c.ball(x, y, 5.0, 4.3, TUNIC)
-            c.fill(body & (np.abs(c.yy - (y + 1.6)) < 0.6), BELT)
+            body = c.ball(x, y, 5.0, 4.3, look["tunic"])
+            c.fill(body & (np.abs(c.yy - (y + 1.6)) < 0.6), look["belt"])
             scarf = c.ellipse_mask(x, y - 3.2, 4.4, 1.6)
-            c.fill(scarf, SCARF)
-            c.fill(scarf & (c.yy < y - 3.6), shade(SCARF, 1.2))
+            c.fill(scarf, look["scarf"])
+            c.fill(scarf & (c.yy < y - 3.6), shade(look["scarf"], 1.2))
 
     # Head: every pixel is skin or hair depending on whether it faces the same way as the face.
     hx, hy = cx, 10.5 + bob + breathe * 0.4
@@ -326,13 +330,13 @@ def hero_frame(direction, step=None, idle=0):
     lateral = nx * px + nz * pz
     face = head & (toward > 0.15) & (ny > -0.32) & (np.abs(lateral) < 0.8)
     hair = head & ~face
-    c.fill(head, SKIN)
-    c.fill(face & ((nx * 0.6 + ny * 0.8) > 0.55), shade(SKIN, 0.88))
-    c.fill(hair, HAIR)
-    c.fill(hair & ((nx * 0.6 + ny * 0.8) > 0.45), shade(HAIR, 0.8))
-    c.fill(hair & ((nx * 0.6 + ny * 0.8) < -0.6), shade(HAIR, 1.25))
+    c.fill(head, look["skin"])
+    c.fill(face & ((nx * 0.6 + ny * 0.8) > 0.55), shade(look["skin"], 0.88))
+    c.fill(hair, look["hair"])
+    c.fill(hair & ((nx * 0.6 + ny * 0.8) > 0.45), shade(look["hair"], 0.8))
+    c.fill(hair & ((nx * 0.6 + ny * 0.8) < -0.6), shade(look["hair"], 1.25))
     # A cheeky tuft of hair on top.
-    c.poly([(hx - 1, hy - 6), (hx + 1 - fx * 2, hy - 10), (hx + 2, hy - 6)], HAIR)
+    c.poly([(hx - 1, hy - 6), (hx + 1 - fx * 2, hy - 10), (hx + 2, hy - 6)], look["hair"])
     c.outline()
 
     for offset in (-0.42, 0.42):
@@ -363,15 +367,140 @@ def hero_sheet():
     return result
 
 
-def pickaxe():
+def rock(color, big=True, speck=None, seed=0):
+    """A chunky faceted boulder with a flat base: a lit top face, a shaded front and a crack or two."""
+    rng = np.random.default_rng(seed)
+    w, h = (30, 24) if big else (18, 14)
+    c = Canvas(w, h)
+    cx, base = w / 2, h - 2
+    rx, ry = (w / 2 - 2.5), (h - 4) * (0.95 if big else 0.9)
+    points = []
+    for i in range(9):
+        a = math.pi + i * math.pi / 8                 # left, over the top, to the right
+        jitter = rng.uniform(0.78, 1.08)
+        points.append((cx + math.cos(a) * rx * jitter, base + math.sin(a) * ry * jitter))
+    points += [(cx + rx * 0.95, base), (cx - rx * 0.95, base)]
+    body = c.poly(points, shade(color, 0.86))
+    # The upper face catches the light.
+    top = [(x, y) for x, y in points[:9]]
+    ridge_y = base - ry * rng.uniform(0.38, 0.5)
+    top_poly = top + [(cx + rx * 0.7, ridge_y + 1), (cx + rx * 0.1, ridge_y + rng.uniform(1, 3)), (cx - rx * 0.6, ridge_y)]
+    face = c.polygon_mask(top_poly) & body
+    c.fill(face, color)
+    c.fill(face & (c.xx < cx - rx * 0.25) & (c.yy < ridge_y - ry * 0.25), shade(color, 1.18))
+    # A dark right-hand facet and a crack.
+    right = c.polygon_mask([(cx + rx * 0.25, ridge_y + 2), (cx + rx * 1.1, ridge_y - 2), (cx + rx * 1.1, base + 1), (cx + rx * 0.4, base + 1)]) & body
+    c.fill(right, shade(color, 0.72))
+    x, y = cx - rx * 0.1, ridge_y - ry * 0.15
+    for _ in range(4 if big else 2):
+        c.dot(int(x), int(y), shade(color, 0.62))
+        x += rng.choice([-1, 0, 1])
+        y += 1
+    if speck:
+        for _ in range(5 if big else 2):
+            sx, sy = rng.uniform(cx - rx * 0.7, cx + rx * 0.6), rng.uniform(base - ry * 0.8, base - 2)
+            if body[int(sy), int(sx)]:
+                c.rect(int(sx), int(sy), int(sx) + 2, int(sy) + 2, speck)
+                c.dot(int(sx), int(sy), (255, 255, 230))
+    return c.outline()
+
+
+TOOL_METALS = [(176, 186, 204), (255, 200, 70), (120, 220, 250)]   # level 1 iron, 2 gold, 3 crystal
+HANDLE = ((150, 98, 60), (186, 126, 80))
+
+
+def tool_handle(c, length=10):
+    for i in range(length):
+        c.dot(3 + i, 13 - i, HANDLE[0])
+        c.dot(4 + i, 13 - i, HANDLE[1])
+
+
+def pickaxe(level=0):
     c = Canvas(16, 16)
-    for i in range(10):
-        c.dot(3 + i, 13 - i, (150, 98, 60))
-        c.dot(4 + i, 13 - i, (186, 126, 80))
-    c.poly([(6, 3), (10, 1), (15, 3), (15, 5), (11, 3.5), (8, 5)], (176, 196, 214))
-    c.dot(11, 2, (240, 248, 255))
-    c.outline()
-    return c
+    tool_handle(c)
+    metal = TOOL_METALS[level]
+    c.poly([(6, 3), (10, 1), (15, 3), (15, 5), (11, 3.5), (8, 5)], metal)
+    c.dot(11, 2, shade(metal, 1.4))
+    return c.outline()
+
+
+def axe(level=0):
+    c = Canvas(16, 16)
+    tool_handle(c)
+    metal = TOOL_METALS[level]
+    c.poly([(9, 2), (12, 0), (15, 4), (13, 8), (10, 6)], metal)
+    c.poly([(13, 1), (15, 4), (13, 8)], shade(metal, 1.3))
+    return c.outline()
+
+
+def sword(level=0):
+    c = Canvas(16, 16)
+    metal = TOOL_METALS[level]
+    for i in range(8):
+        c.dot(6 + i, 9 - i, metal)
+        c.dot(7 + i, 9 - i, shade(metal, 1.3))
+        c.dot(6 + i, 10 - i, shade(metal, 0.8))
+    c.poly([(3, 9), (7, 13), (8, 12), (4, 8)], (120, 80, 60))
+    c.rect(2, 12, 5, 15, HANDLE[0])
+    c.dot(3, 13, HANDLE[1])
+    return c.outline()
+
+
+def potion_icon():
+    c = Canvas(12, 12)
+    c.ball(6, 7.5, 4.2, 3.8, (255, 90, 140), light=1.4)
+    c.rect(5, 1, 7, 4, (210, 230, 245))
+    c.rect(4, 0, 8, 1, (170, 120, 80))
+    c.dot(4, 6, (255, 220, 235))
+    return c.outline()
+
+
+def stall():
+    """The merchant's market stall: a counter under a pink and white striped awning."""
+    c = Canvas(52, 46)
+    wood = (196, 132, 84)
+    c.rect(5, 14, 8, 42, shade(wood, 0.8))
+    c.rect(44, 14, 47, 42, shade(wood, 0.8))
+    c.rect(3, 30, 49, 42, wood)
+    c.rect(3, 30, 49, 32, shade(wood, 1.2))
+    c.rect(3, 40, 49, 42, shade(wood, 0.75))
+    for x in range(6, 48, 8):
+        c.rect(x, 33, x + 1, 39, shade(wood, 0.85))
+    for i, x in enumerate(range(2, 50, 6)):
+        color = (255, 120, 160) if i % 2 == 0 else (255, 250, 245)
+        c.poly([(x, 6), (x + 6, 6), (x + 6, 15), (x + 3, 18), (x, 15)], color)
+    c.rect(2, 4, 50, 7, (230, 90, 130))
+    # Goods on the counter.
+    c.ball(13, 28, 2.6, 2.6, (255, 90, 140), light=1.5)
+    c.rect(12, 24, 14, 26, (210, 230, 245))
+    c.ball(20, 28, 2.6, 2.6, (120, 200, 255), light=1.5)
+    c.rect(19, 24, 21, 26, (210, 230, 245))
+    c.ball(34, 28, 3, 2.2, (255, 206, 60), light=1.4)
+    c.ball(39, 27, 3, 2.2, (255, 206, 60), light=1.4)
+    return c.outline()
+
+
+def forge(step):
+    """A small stone furnace with a glowing mouth and an anvil in front."""
+    c = Canvas(50, 44)
+    stone = (150, 150, 170)
+    c.rect(6, 8, 30, 38, stone)
+    c.rect(10, 2, 18, 10, shade(stone, 0.85))
+    for y in range(10, 38, 6):
+        for x in range(6 + (y // 6 % 2) * 4, 30, 8):
+            c.rect(x, y, x + 1, y + 1, shade(stone, 0.75))
+    c.rect(6, 8, 30, 10, shade(stone, 1.2))
+    glow = [(255, 140, 60), (255, 170, 70), (255, 120, 50)][step]
+    c.ball(18, 28, 7, 6, glow, light=1.4, highlight=False)
+    c.rect(11, 28, 26, 36, (60, 30, 30))
+    c.ball(18, 31, 5, 3, (255, 200, 90), highlight=False)
+    # Anvil.
+    iron = (96, 100, 124)
+    c.poly([(30, 26), (47, 26), (47, 29), (43, 31), (34, 31), (28, 28)], iron)
+    c.rect(36, 31, 42, 36, shade(iron, 0.85))
+    c.rect(33, 36, 45, 39, iron)
+    c.rect(31, 26, 46, 27, shade(iron, 1.4))
+    return c.outline()
 
 
 def campfire(step):
@@ -443,19 +572,6 @@ def cactus():
         c.dot(10, y, shade(green, 0.7))
         c.dot(12, y + 3, shade(green, 0.7))
     c.ball(11, 4.5, 2.6, 2, (255, 120, 170))
-    return c.outline()
-
-
-def rock(color, speck=None):
-    c = Canvas(24, 20)
-    c.ball(12, 12, 9.5, 7, color, light=1.2, dark=0.74)
-    c.ball(8, 9, 4.5, 3.5, shade(color, 1.08), dark=0.85)
-    c.dot(15, 9, shade(color, 0.75))
-    c.dot(16, 10, shade(color, 0.75))
-    if speck:
-        for x, y in [(7, 13), (14, 12), (17, 15), (10, 9)]:
-            c.rect(x, y, x + 2, y + 2, speck)
-            c.dot(x, y, (255, 255, 230))
     return c.outline()
 
 
@@ -546,7 +662,7 @@ def item_icon(kind):
     return c.outline()
 
 
-ITEMS = ["coin", "wood", "stone", "berry", "flower", "gold", "goo", "fruit", "mushroom"]
+ITEMS = ["coin", "wood", "stone", "berry", "flower", "gold", "goo", "fruit", "mushroom", "potion"]
 
 
 def heart(full):
@@ -607,7 +723,13 @@ def main():
         f.write(cells.tobytes())
 
     save(hero_sheet(), "hero.png")
-    save(pickaxe().image(), "pickaxe.png")
+    for level in range(3):
+        save(pickaxe(level).image(), f"tool_pickaxe_{level}.png")
+        save(axe(level).image(), f"tool_axe_{level}.png")
+        save(sword(level).image(), f"tool_sword_{level}.png")
+    save(stall().image(), "stall.png")
+    save(sheet([forge(s) for s in range(3)]), "forge.png")
+    save(sheet([hero_frame(0, idle=i, look=MERCHANT_LOOK) for i in range(2)]), "merchant.png")
     save(sheet([campfire(s) for s in range(3)]), "campfire.png")
     rows = Image.new("RGBA", (22 * 4, 18 * len(SLIME_COLORS)))
     for row, color in enumerate(SLIME_COLORS):
@@ -618,9 +740,11 @@ def main():
         "tree": tree((110, 206, 90)),
         "tree_pink": tree((255, 160, 200), blossom=(255, 255, 255)),
         "cactus": cactus(),
-        "rock": rock((176, 178, 196)),
-        "rock_sand": rock((226, 176, 120)),
-        "gold_ore": rock((160, 150, 170), speck=(255, 204, 60)),
+        "rock": rock((176, 178, 196), big=True, seed=1),
+        "rock_small": rock((176, 178, 196), big=False, seed=2),
+        "rock_sand": rock((226, 176, 120), big=True, seed=3),
+        "rock_sand_small": rock((226, 176, 120), big=False, seed=4),
+        "gold_ore": rock((160, 150, 170), big=True, speck=(255, 204, 60), seed=5),
         "bush": bush((240, 60, 100)),
         "flowers": flowers(),
         "mushrooms": mushroom(),
@@ -628,7 +752,7 @@ def main():
     for name, canvas in resources.items():
         save(canvas.image(), f"res_{name}.png")
     for name in ITEMS:
-        save(item_icon(name).image(), f"item_{name}.png")
+        save((potion_icon() if name == "potion" else item_icon(name)).image(), f"item_{name}.png")
     save(heart(True).image(), "ui_heart.png")
     save(heart(False).image(), "ui_heart_empty.png")
     save(bag().image(), "ui_bag.png")
@@ -653,6 +777,21 @@ def main():
         turn.alpha_composite(hero_frame(d, idle=0).image(), (2 + d * HERO_SIZE, 2))
         turn.alpha_composite(hero_frame(d, step=0).image(), (2 + d * HERO_SIZE, 2 + HERO_SIZE))
     turn.resize((turn.width * 5, turn.height * 5), Image.NEAREST).save("/tmp/hero_turn.png")
+    town = Image.new("RGBA", (220, 70), (124, 214, 96, 255))
+    town.alpha_composite(stall().image(), (2, 2))
+    town.alpha_composite(hero_frame(0, look=MERCHANT_LOOK).image(), (14, 10))
+    town.alpha_composite(stall().image().crop((0, 28, 52, 46)), (2, 30))
+    town.alpha_composite(forge(0).image(), (58, 4))
+    x = 112
+    for name in ("rock", "rock_small", "rock_sand", "rock_sand_small", "gold_ore"):
+        img = resources[name].image()
+        town.alpha_composite(img, (x, 40 - img.height // 2))
+        x += img.width + 1
+    for i, tool in enumerate([pickaxe, axe, sword]):
+        for level in range(3):
+            town.alpha_composite(tool(level).image(), (112 + (i * 3 + level) * 11, 2))
+    town.alpha_composite(potion_icon().image(), (200, 50))
+    town.resize((town.width * 5, town.height * 5), Image.NEAREST).save("/tmp/town.png")
 
 
 if __name__ == "__main__":

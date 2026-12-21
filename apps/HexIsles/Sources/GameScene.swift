@@ -61,7 +61,7 @@ final class GameScene: SKScene {
     // Hero: 8 rows of directions (0 faces the camera, 2 faces right), columns idle 0-1 and walk 2-5.
     private let hero = SKNode()
     private let heroBody = SKSpriteNode()
-    private let pickaxe = SKSpriteNode(texture: Art.texture("pickaxe"))
+    private let toolSprite = SKSpriteNode(texture: Art.texture(Tool.pickaxe.textureName(level: 1)))
     private let heroFrames: [[SKTexture]] = (0..<8).map { Art.frames("hero", frameWidth: 28, frameHeight: 28, row: $0) }
     private let maxSpeed: CGFloat = 76
     private let spawnPoint = CGPoint(x: 10, y: -14)
@@ -93,6 +93,14 @@ final class GameScene: SKScene {
     private let campfire = SKSpriteNode()
     private let campfirePosition = CGPoint(x: 46, y: 24)
     private var healTimer: CGFloat = 0
+
+    // The merchant's stall and the forge stand on the home tile too.
+    private let shopPosition = CGPoint(x: -88, y: 44)
+    private let forgePosition = CGPoint(x: 100, y: 70)
+    /// Buildings: where they stand, how big they are to bump into, and how much room to keep clear around them.
+    private var landmarks: [(point: CGPoint, radius: CGFloat, clearance: CGFloat)] {
+        [(campfirePosition, 9, 44), (shopPosition, 24, 56), (forgePosition, 21, 52)]
+    }
 
     // Controls
     private var joystickTouch: UITouch?
@@ -174,15 +182,34 @@ final class GameScene: SKScene {
         campfire.addChild(glow)
         world.addChild(campfire)
 
+        let stall = SKSpriteNode(texture: Art.texture("stall"))
+        stall.anchorPoint = CGPoint(x: 0.5, y: 2.5 / 46)
+        stall.position = shopPosition
+        stall.zPosition = depth(shopPosition.y)
+        world.addChild(stall)
+        let merchant = SKSpriteNode(texture: Art.frames("merchant", frameWidth: 28, frameHeight: 28)[0])
+        merchant.anchorPoint = CGPoint(x: 0.5, y: 1.5 / 28)
+        merchant.position = CGPoint(x: shopPosition.x, y: shopPosition.y + 12)
+        merchant.zPosition = depth(merchant.position.y)
+        merchant.run(.repeatForever(.animate(with: Art.frames("merchant", frameWidth: 28, frameHeight: 28), timePerFrame: 0.5)))
+        world.addChild(merchant)
+
+        let forge = SKSpriteNode(texture: Art.frames("forge", frameWidth: 50, frameHeight: 44)[0])
+        forge.anchorPoint = CGPoint(x: 0.5, y: 2.5 / 44)
+        forge.position = forgePosition
+        forge.zPosition = depth(forgePosition.y)
+        forge.run(.repeatForever(.animate(with: Art.frames("forge", frameWidth: 50, frameHeight: 44), timePerFrame: 0.18)))
+        world.addChild(forge)
+
         let shadow = SKSpriteNode(texture: Art.texture("shadow"))
         shadow.position = CGPoint(x: 0, y: 1)
         hero.addChild(shadow)
         heroBody.anchorPoint = CGPoint(x: 0.5, y: 1.5 / 28)
         heroBody.size = CGSize(width: 28, height: 28)
         hero.addChild(heroBody)
-        pickaxe.anchorPoint = CGPoint(x: 3.5 / 16, y: 2.5 / 16)
-        pickaxe.alpha = 0
-        hero.addChild(pickaxe)
+        toolSprite.anchorPoint = CGPoint(x: 3.5 / 16, y: 2.5 / 16)
+        toolSprite.alpha = 0
+        hero.addChild(toolSprite)
         hero.position = spawnPoint
         world.addChild(hero)
 
@@ -274,7 +301,7 @@ final class GameScene: SKScene {
             let alongY = CGPoint(x: start.x, y: next.y)
             if isWalkable(alongX) { next = alongX } else if isWalkable(alongY) { next = alongY } else { next = start }
         }
-        let obstacles = resources.filter { $0.kind.radius > 0 }.map { ($0.node.position, $0.kind.radius) } + [(campfirePosition, CGFloat(9))]
+        let obstacles = resources.filter { $0.kind.radius > 0 }.map { ($0.node.position, $0.kind.radius) } + landmarks.map { ($0.point, $0.radius) }
         for (center, radius) in obstacles {
             let dx = next.x - center.x
             let dy = (next.y - center.y) * 1.6
@@ -339,7 +366,7 @@ final class GameScene: SKScene {
             if d < bestSlime { bestSlime = d; targetSlime = slime }
         }
         if let slime = targetSlime {
-            swing(toward: slime.node.position) { [weak self, weak slime] in
+            swing(toward: slime.node.position, with: .sword) { [weak self, weak slime] in
                 guard let self = self, let slime = slime, slime.health > 0 else { return }
                 self.hit(slime)
             }
@@ -353,15 +380,16 @@ final class GameScene: SKScene {
             if d < resource.kind.radius + 14, d < bestResource { bestResource = d; targetResource = resource }
         }
         if let resource = targetResource {
-            swing(toward: resource.node.position) { [weak self, weak resource] in
+            swing(toward: resource.node.position, with: resource.kind.tool) { [weak self, weak resource] in
                 guard let self = self, let resource = resource, resource.health > 0 else { return }
                 self.hit(resource)
             }
         }
     }
 
-    /// Turns the hero toward the target, in any of eight directions, and swings the pickaxe that way.
-    private func swing(toward point: CGPoint, impact: @escaping () -> Void) {
+    /// Turns the hero toward the target, in any of eight directions, and swings the right tool that way:
+    /// the pickaxe for rocks, the axe for plants and the sword for slimes.
+    private func swing(toward point: CGPoint, with tool: Tool, impact: @escaping () -> Void) {
         actionCooldown = 0.34
         var aim = CGVector(dx: point.x - hero.position.x, dy: point.y - hero.position.y)
         let length = hypot(aim.dx, aim.dy)
@@ -371,14 +399,16 @@ final class GameScene: SKScene {
 
         let angle = atan2(aim.dy, aim.dx)
         let rest = angle - .pi / 4
-        // Hold the pickaxe behind the body when swinging away from the camera.
-        pickaxe.zPosition = aim.dy > 0.35 ? -0.1 : 0.1
-        pickaxe.position = CGPoint(x: aim.dx * 6, y: 9 + aim.dy * 5)
-        pickaxe.removeAllActions()
-        pickaxe.alpha = 1
-        pickaxe.zRotation = rest + 1.1
+        toolSprite.texture = Art.texture(tool.textureName(level: state.level(of: tool)))
+        toolSprite.size = CGSize(width: 16, height: 16)
+        // Hold the tool behind the body when swinging away from the camera.
+        toolSprite.zPosition = aim.dy > 0.35 ? -0.1 : 0.1
+        toolSprite.position = CGPoint(x: aim.dx * 6, y: 9 + aim.dy * 5)
+        toolSprite.removeAllActions()
+        toolSprite.alpha = 1
+        toolSprite.zRotation = rest + 1.1
         SoundBank.shared.play(.swing, volume: 0.6)
-        pickaxe.run(.sequence([
+        toolSprite.run(.sequence([
             .rotate(toAngle: rest + 1.3, duration: 0.05, shortestUnitArc: true),
             .rotate(toAngle: rest - 0.9, duration: 0.06, shortestUnitArc: true),
             .run(impact),
@@ -388,9 +418,10 @@ final class GameScene: SKScene {
     }
 
     private func hit(_ resource: Resource) {
-        resource.health -= 1
+        // Each forge upgrade makes the tool hit harder.
+        resource.health -= state.level(of: resource.kind.tool)
         let node = resource.node
-        SoundBank.shared.play(resource.kind.isMineral ? .mine : .chop)
+        SoundBank.shared.play(resource.kind.tool == .pickaxe ? .mine : .chop)
         tapHaptic.impactOccurred(intensity: 0.5)
         node.removeAction(forKey: "hit")
         node.xScale = 1
@@ -412,7 +443,7 @@ final class GameScene: SKScene {
     }
 
     private func hit(_ slime: Slime) {
-        slime.health -= 1
+        slime.health -= CGFloat(state.level(of: .sword))
         SoundBank.shared.play(.squish)
         tapHaptic.impactOccurred(intensity: 0.7)
         let dx = slime.node.position.x - hero.position.x
@@ -532,7 +563,7 @@ final class GameScene: SKScene {
             let p = randomPoint(on: tile, inset: 14)
             let clearOfOthers = resources.allSatisfy { hypot($0.node.position.x - p.x, $0.node.position.y - p.y) > 24 }
             let clearOfHero = hypot(hero.position.x - p.x, hero.position.y - p.y) > 28
-            let clearOfFire = hypot(campfirePosition.x - p.x, campfirePosition.y - p.y) > 44
+            let clearOfFire = landmarks.allSatisfy { hypot($0.point.x - p.x, $0.point.y - p.y) > $0.clearance }
             let clearOfSpawn = hypot(spawnPoint.x - p.x, spawnPoint.y - p.y) > 30
             if clearOfOthers && clearOfHero && clearOfFire && clearOfSpawn { spot = p; break }
         }
@@ -568,7 +599,7 @@ final class GameScene: SKScene {
 
     private func spawnSlime(on tile: Int) {
         var position = randomPoint(on: tile, inset: 24)
-        for _ in 0..<10 where hypot(position.x - hero.position.x, position.y - hero.position.y) < 90 || hypot(position.x - campfirePosition.x, position.y - campfirePosition.y) < 70 {
+        for _ in 0..<10 where hypot(position.x - hero.position.x, position.y - hero.position.y) < 90 || hypot(position.x - campfirePosition.x, position.y - campfirePosition.y) < 110 {
             position = randomPoint(on: tile, inset: 24)
         }
         let slime = Slime(tile: tile, tier: World.tiles[tile].tier, colorRow: World.biome(at: position).slimeRow)
@@ -640,7 +671,7 @@ final class GameScene: SKScene {
                 motion.dy += slime.hop.dy * slime.speed * dt
             }
             let next = CGPoint(x: slime.node.position.x + motion.dx, y: slime.node.position.y + motion.dy)
-            let nearFire = hypot(next.x - campfirePosition.x, next.y - campfirePosition.y) < 40
+            let nearFire = landmarks.contains { hypot(next.x - $0.point.x, next.y - $0.point.y) < $0.clearance - 4 }
             if World.isInside(next, tile: slime.tile, inset: 12), !nearFire { slime.node.position = next }
             slime.node.zPosition = depth(slime.node.position.y)
 
@@ -708,6 +739,15 @@ final class GameScene: SKScene {
             }
         }
         if state.offer != offer { state.offer = offer }
+
+        var station: Station?
+        if !isDown {
+            let shopFront = CGPoint(x: shopPosition.x, y: shopPosition.y - 14)
+            let forgeFront = CGPoint(x: forgePosition.x, y: forgePosition.y - 12)
+            if hypot(hero.position.x - shopFront.x, hero.position.y - shopFront.y) < 34 { station = .shop }
+            if hypot(hero.position.x - forgeFront.x, hero.position.y - forgeFront.y) < 34 { station = .forge }
+        }
+        if state.station != station { state.station = station }
     }
 
     private func unlock(_ tile: Int) {

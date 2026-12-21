@@ -2,7 +2,7 @@ import SpriteKit
 import UIKit
 
 enum ItemKind: String, CaseIterable, Identifiable {
-    case coin, wood, stone, berry, flower, gold, goo, fruit, mushroom
+    case coin, wood, stone, berry, flower, gold, goo, fruit, mushroom, potion
 
     var id: String { rawValue }
     var textureName: String { "item_" + rawValue }
@@ -18,6 +18,7 @@ enum ItemKind: String, CaseIterable, Identifiable {
         case .goo: return "Slime goo"
         case .fruit: return "Cactus fruit"
         case .mushroom: return "Mushrooms"
+        case .potion: return "Potion"
         }
     }
 }
@@ -29,7 +30,7 @@ struct Drop {
 }
 
 enum ResourceKind {
-    case tree, pinkTree, cactus, rock, sandRock, goldOre, bush, flowers, mushrooms
+    case tree, pinkTree, cactus, rock, smallRock, sandRock, smallSandRock, goldOre, bush, flowers, mushrooms
 
     var textureName: String {
         switch self {
@@ -37,7 +38,9 @@ enum ResourceKind {
         case .pinkTree: return "res_tree_pink"
         case .cactus: return "res_cactus"
         case .rock: return "res_rock"
+        case .smallRock: return "res_rock_small"
         case .sandRock: return "res_rock_sand"
+        case .smallSandRock: return "res_rock_sand_small"
         case .goldOre: return "res_gold_ore"
         case .bush: return "res_bush"
         case .flowers: return "res_flowers"
@@ -48,17 +51,18 @@ enum ResourceKind {
     var health: Int {
         switch self {
         case .flowers: return 1
-        case .bush, .mushrooms: return 2
+        case .bush, .mushrooms, .smallRock, .smallSandRock: return 2
         case .tree, .pinkTree, .cactus: return 3
         case .rock, .sandRock: return 4
         case .goldOre: return 6
         }
     }
 
-    var isMineral: Bool {
+    /// Rocks need the pickaxe; everything that grows is cut with the axe.
+    var tool: Tool {
         switch self {
-        case .rock, .sandRock, .goldOre: return true
-        default: return false
+        case .rock, .smallRock, .sandRock, .smallSandRock, .goldOre: return .pickaxe
+        default: return .axe
         }
     }
 
@@ -66,7 +70,8 @@ enum ResourceKind {
     var radius: CGFloat {
         switch self {
         case .flowers: return 0
-        case .bush, .mushrooms: return 5
+        case .bush, .mushrooms, .smallRock, .smallSandRock: return 5
+        case .rock, .sandRock, .goldOre: return 8
         default: return 6
         }
     }
@@ -75,8 +80,8 @@ enum ResourceKind {
         switch self {
         case .tree, .bush, .cactus: return UIColor(red: 0.45, green: 0.82, blue: 0.4, alpha: 1)
         case .pinkTree, .flowers: return UIColor(red: 1, green: 0.65, blue: 0.8, alpha: 1)
-        case .rock: return UIColor(red: 0.72, green: 0.72, blue: 0.8, alpha: 1)
-        case .sandRock: return UIColor(red: 0.9, green: 0.7, blue: 0.48, alpha: 1)
+        case .rock, .smallRock: return UIColor(red: 0.72, green: 0.72, blue: 0.8, alpha: 1)
+        case .sandRock, .smallSandRock: return UIColor(red: 0.9, green: 0.7, blue: 0.48, alpha: 1)
         case .goldOre: return UIColor(red: 1, green: 0.82, blue: 0.25, alpha: 1)
         case .mushrooms: return UIColor(red: 0.95, green: 0.35, blue: 0.38, alpha: 1)
         }
@@ -86,7 +91,8 @@ enum ResourceKind {
         switch self {
         case .tree, .pinkTree: return [Drop(item: .wood, amount: 2...3, chance: 1)]
         case .cactus: return [Drop(item: .fruit, amount: 1...2, chance: 1), Drop(item: .coin, amount: 1...1, chance: 0.25)]
-        case .rock, .sandRock: return [Drop(item: .stone, amount: 2...3, chance: 1), Drop(item: .coin, amount: 1...1, chance: 0.4)]
+        case .rock, .sandRock: return [Drop(item: .stone, amount: 3...4, chance: 1), Drop(item: .coin, amount: 1...1, chance: 0.4)]
+        case .smallRock, .smallSandRock: return [Drop(item: .stone, amount: 1...2, chance: 1), Drop(item: .coin, amount: 1...1, chance: 0.2)]
         case .goldOre: return [Drop(item: .gold, amount: 1...2, chance: 1), Drop(item: .coin, amount: 2...3, chance: 1)]
         case .bush: return [Drop(item: .berry, amount: 1...2, chance: 1)]
         case .flowers: return [Drop(item: .flower, amount: 1...2, chance: 1)]
@@ -100,14 +106,60 @@ enum Biome: Int {
 
     var resources: [(kind: ResourceKind, weight: Int)] {
         switch self {
-        case .meadow: return [(.tree, 4), (.rock, 3), (.bush, 2), (.flowers, 2), (.goldOre, 1)]
-        case .blossom: return [(.pinkTree, 4), (.flowers, 3), (.mushrooms, 2), (.rock, 2), (.bush, 1)]
-        case .desert: return [(.cactus, 3), (.sandRock, 3), (.goldOre, 2)]
+        case .meadow: return [(.tree, 4), (.rock, 2), (.smallRock, 2), (.bush, 2), (.flowers, 2), (.goldOre, 1)]
+        case .blossom: return [(.pinkTree, 4), (.flowers, 3), (.mushrooms, 2), (.rock, 1), (.smallRock, 1), (.bush, 1)]
+        case .desert: return [(.cactus, 3), (.sandRock, 2), (.smallSandRock, 2), (.goldOre, 2)]
         }
     }
 
     /// Row of the slime sheet with this biome's colour.
     var slimeRow: Int { rawValue }
+}
+
+enum Tool: String, CaseIterable, Identifiable {
+    case pickaxe, axe, sword
+
+    static let maxLevel = 3
+    var id: String { rawValue }
+    var title: String { rawValue.capitalized }
+
+    func textureName(level: Int) -> String { "tool_\(rawValue)_\(min(max(level, 1), Tool.maxLevel) - 1)" }
+
+    /// Materials the forge needs to raise the tool from `level` to `level + 1`.
+    func upgradeCost(from level: Int) -> [ItemAmount] {
+        switch (self, level) {
+        case (.pickaxe, 1): return [ItemAmount(item: .coin, amount: 10), ItemAmount(item: .stone, amount: 10), ItemAmount(item: .wood, amount: 5)]
+        case (.pickaxe, 2): return [ItemAmount(item: .coin, amount: 30), ItemAmount(item: .stone, amount: 20), ItemAmount(item: .gold, amount: 4)]
+        case (.axe, 1): return [ItemAmount(item: .coin, amount: 10), ItemAmount(item: .wood, amount: 10), ItemAmount(item: .stone, amount: 5)]
+        case (.axe, 2): return [ItemAmount(item: .coin, amount: 30), ItemAmount(item: .wood, amount: 20), ItemAmount(item: .gold, amount: 3)]
+        case (.sword, 1): return [ItemAmount(item: .coin, amount: 12), ItemAmount(item: .stone, amount: 8), ItemAmount(item: .goo, amount: 4)]
+        case (.sword, 2): return [ItemAmount(item: .coin, amount: 35), ItemAmount(item: .goo, amount: 8), ItemAmount(item: .gold, amount: 4)]
+        default: return []
+        }
+    }
+}
+
+struct ItemAmount: Hashable {
+    let item: ItemKind
+    let amount: Int
+}
+
+/// What the merchant pays for a bundle of materials.
+struct SellOffer: Hashable {
+    let item: ItemKind
+    let amount: Int
+    let coins: Int
+
+    static let all: [SellOffer] = [
+        SellOffer(item: .wood, amount: 5, coins: 2),
+        SellOffer(item: .stone, amount: 5, coins: 2),
+        SellOffer(item: .flower, amount: 3, coins: 2),
+        SellOffer(item: .berry, amount: 3, coins: 1),
+        SellOffer(item: .mushroom, amount: 2, coins: 2),
+        SellOffer(item: .fruit, amount: 2, coins: 2),
+        SellOffer(item: .goo, amount: 2, coins: 3),
+        SellOffer(item: .gold, amount: 1, coins: 4),
+    ]
 }
 
 struct LandTile {
