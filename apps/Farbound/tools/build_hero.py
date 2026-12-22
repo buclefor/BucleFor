@@ -36,6 +36,10 @@ BELT, BUCKLE, GOLD, WHITE = (62, 40, 30), (240, 196, 96), (236, 186, 70), (244, 
 EYE, MOUTH = (36, 26, 30), (150, 70, 70)
 
 
+# Optional drawing-style proportions, used only by tools/style_samples.py: head and body scales and eye style.
+PROPORTIONS = None
+
+
 def hero_frame(direction, wear, female=False, step=None, idle=0, attack=None):
     """One frame. `wear` maps slot names to style names; slots left out are not drawn (body always is)."""
     K = FRAME / 40.0
@@ -56,6 +60,22 @@ def hero_frame(direction, wear, female=False, step=None, idle=0, attack=None):
         bob = [0.6, 1.0, 0.2, 0.4, 0.6, 0.3][phase]
     bx, by = cx + lean_x, bob + lean_y
     shoulders = 5.3 if female else 6.1
+    P = PROPORTIONS or {}
+    feet_ground = FRAME - 4.5
+    neck = (bx, 21.1 + by)
+    body_s = P.get("body", (1.0, 1.0))
+    head_s = P.get("head", (1.0, 1.0))
+    new_neck_y = feet_ground + (neck[1] - feet_ground) * body_s[1]
+
+    def body_space():
+        if hasattr(c, "set_transform"):
+            c.set_transform((cx, feet_ground), body_s, (cx, feet_ground))
+
+    def head_space():
+        if hasattr(c, "set_transform"):
+            c.set_transform(neck, head_s, ((neck[0] - cx) * body_s[0] + cx, new_neck_y))
+
+    body_space()
     torso_rx = 5.3 if female else 5.8
     sway = math.sin(theta) * 0.8 if walking else 0
 
@@ -337,6 +357,7 @@ def hero_frame(direction, wear, female=False, step=None, idle=0, attack=None):
             thick_line(c, start, end, 2.2, shade(G, 0.9))
             thick_line(c, (start[0] + 0.6, start[1]), (end[0] + 0.6, end[1]), 0.7, shade(G, 0.7))
         elif kind == "hair_back":
+            head_space()
             tinted("hair")
             if hair == "long":
                 back_x = hx - fx * 1.8
@@ -353,7 +374,9 @@ def hero_frame(direction, wear, female=False, step=None, idle=0, attack=None):
                 braid_x = hx - fx * 4.2
                 for k in range(6):
                     c.ball(braid_x - fx * 0.5 * k + (math.sin(theta + k) * 0.3 if walking else 0), hy + 3.5 + k * 2.0, 1.6, 1.25, G, highlight=False)
-        elif kind == "sheath":
+        if kind == "hair_back":
+            body_space()
+        if kind == "sheath":
             x, y = a
             fixed("gear")
             back = (x - fx * 5.4, y + 7.8 - fz * 1.8)
@@ -374,6 +397,7 @@ def hero_frame(direction, wear, female=False, step=None, idle=0, attack=None):
             draw_tool(c, attack[0], attack[1], a, tool_angle)
 
     # Head: skin, then hair, face and headwear.
+    head_space()
     nx = (c.xx - hx) / rx
     ny = (c.yy - hy) / ry
     head = nx ** 2 + ny ** 2 <= 1
@@ -432,7 +456,22 @@ def hero_frame(direction, wear, female=False, step=None, idle=0, attack=None):
             if math.cos(ang) > 0.35:
                 eyes.append((int(round(hx - 0.5 + rx * 0.7 * math.sin(ang))), int(round(hy + 0.4)), math.sin(ang)))
         fixed("face")
+        eye_mode = P.get("eyes")
         for ex, ey, s in eyes:
+            if eye_mode and not blink:
+                if eye_mode == "funko":
+                    c.rect(ex, ey - 1, ex + 2, ey + 2, (12, 10, 14))
+                elif eye_mode == "anime":
+                    c.rect(ex, ey - 2, ex + 2, ey + 2, EYE)
+                    c.rect(ex, ey, ex + 2, ey + 2, P.get("iris", (60, 120, 220)))
+                    c.dot(ex + (0 if s > 0 else 1), ey - 2, (255, 255, 255))
+                    c.rect(ex - 1, ey - 3, ex + 3, ey - 2, EYE)
+                elif eye_mode == "small":
+                    c.dot(ex, ey + 1, EYE)
+                elif eye_mode == "cartoon":
+                    c.rect(ex, ey - 1, ex + 2, ey + 2, (250, 250, 255))
+                    c.rect(ex + (1 if s > 0 else 0), ey, ex + (2 if s > 0 else 1), ey + 2, EYE)
+                continue
             if blink:
                 c.rect(ex, ey + 1, ex + (2 if face == "bright" else 1), ey + 2, EYE)
             elif face == "bright":
@@ -456,7 +495,7 @@ def hero_frame(direction, wear, female=False, step=None, idle=0, attack=None):
             ex, ey, _ = eyes[-1]
             for k in range(4):
                 c.dot(ex + 1 - k // 2, ey - 1 + k, (200, 96, 96))
-        if math.cos(phi) > 0.5 and face != "beard":
+        if math.cos(phi) > 0.5 and face != "beard" and P.get("eyes") != "funko":
             mx = int(round(hx - 0.5 + rx * 0.62 * math.sin(phi)))
             c.dot(mx, int(round(hy + 3.4)), MOUTH)
         if eyes and not blink:

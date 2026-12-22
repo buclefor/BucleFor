@@ -27,17 +27,31 @@ class ScaledCanvas(build_art.Canvas):
         self.px = np.zeros((h, w, 4), np.uint8)
         self.ids = np.zeros((h, w), np.int8)
         self.part = 0
-        yy, xx = np.mgrid[0:h, 0:w]
-        self.yy, self.xx = (yy + 0.5) / s, (xx + 0.5) / s
+        self._grid = np.mgrid[0:h, 0:w]
+        self.set_transform((0, 0), (1, 1), (0, 0))
+
+    def set_transform(self, origin, scale, target):
+        """Draw later shapes scaled by `scale` around `origin`, with `origin` landing on `target`."""
+        self._t = (origin, scale, target)
+        s = ScaledCanvas.scale
+        yy, xx = self._grid
+        self.xx = ((xx + 0.5) / s - target[0]) / scale[0] + origin[0]
+        self.yy = ((yy + 0.5) / s - target[1]) / scale[1] + origin[1]
+
+    def forward(self, x, y):
+        (ox, oy), (sx, sy), (tx, ty) = self._t
+        return (x - ox) * sx + tx, (y - oy) * sy + ty
 
     def polygon_mask(self, points):
         s = ScaledCanvas.scale
         image = Image.new("L", (self.w, self.h), 0)
-        ImageDraw.Draw(image).polygon([(x * s, y * s) for x, y in points], fill=255)
+        ImageDraw.Draw(image).polygon([tuple(v * s for v in self.forward(x, y)) for x, y in points], fill=255)
         return np.array(image) > 0
 
     def rect(self, x0, y0, x1, y1, color):
         s = ScaledCanvas.scale
+        x0, y0 = self.forward(x0, y0)
+        x1, y1 = self.forward(x1, y1)
         a, b, c_, d = int(round(x0 * s)), int(round(y0 * s)), int(round(x1 * s)), int(round(y1 * s))
         if c_ <= a:
             c_ = a + 1
@@ -406,3 +420,44 @@ def modern_sheet():
                 sheet.alpha_composite(sprite, (20 + col * cell, y))
                 col += 1
     sheet.save("/tmp/style_modern.png")
+
+
+STYLES = [
+    ("CLASSIC", dict()),
+    ("CHIBI", dict(head=(1.45, 1.45), body=(0.95, 0.7), eyes="cartoon")),
+    ("FUNKO", dict(head=(1.9, 1.6), body=(0.9, 0.58), eyes="funko")),
+    ("ANIME", dict(head=(1.05, 1.08), body=(0.88, 1.12), eyes="anime", iris=(70, 130, 220))),
+    ("HEROIC", dict(head=(0.74, 0.74), body=(1.08, 1.22), eyes="small")),
+    ("CARTOON", dict(head=(1.25, 1.2), body=(1.18, 0.88), eyes="cartoon")),
+]
+
+
+def drawing_styles_sheet():
+    look = dict(face="classic", hair="ponytail", head="none", top="tunic", bottom="pants", shoes="boots", cape="cape")
+    colors = dict(body=(236, 186, 148), bottom=(78, 64, 58), shoes=(110, 70, 42), top=(64, 96, 176), cape=(150, 40, 60),
+                  hair=(140, 72, 40), face=(140, 72, 40), head=(52, 116, 98))
+    resolutions = [(0.5, "8-BIT  (24 px)"), (1.0, "16-BIT  (48 px)"), (2.0, "32-BIT  (96 px)")]
+    cell = 150
+    poses = [(0, dict(idle=0)), (1, dict(idle=0)), (2, dict(attack=("sword", 2, 3)))]
+    width = 20 + len(STYLES) * len(poses) * cell + 20
+    height = 30 + len(resolutions) * (cell + 34)
+    sheet = Image.new("RGBA", (width, height), (22, 20, 30, 255))
+    draw = ImageDraw.Draw(sheet)
+    for i, (name, _) in enumerate(STYLES):
+        draw.text((20 + i * len(poses) * cell + cell - 20, 8), name, fill=(255, 230, 160))
+    for row, (scale, label) in enumerate(resolutions):
+        y = 30 + row * (cell + 34)
+        draw.text((20, y), label, fill=(200, 210, 255))
+        y += 14
+        native = int(48 * scale)
+        g = ground("32bit", native * len(STYLES) * len(poses), native)
+        sheet.paste(Image.fromarray(g, "RGB").resize((cell * len(STYLES) * len(poses), cell), Image.NEAREST), (20, y))
+        col = 0
+        for _, proportions in STYLES:
+            build_hero.PROPORTIONS = proportions
+            for d, args in poses:
+                sprite = modern(d, look, colors, True, scale, **args).resize((cell, cell), Image.NEAREST)
+                sheet.alpha_composite(sprite, (20 + col * cell, y))
+                col += 1
+    build_hero.PROPORTIONS = None
+    sheet.save("/tmp/style_drawing.png")
