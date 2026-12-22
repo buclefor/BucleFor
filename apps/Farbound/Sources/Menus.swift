@@ -369,6 +369,7 @@ struct NewGameView: View {
     @State private var seed = String(Int.random(in: 100_000...999_999))
     @State private var direction = 0
     @State private var preview: UIImage?
+    @State private var previewSheet: CGImage?
     private let turnTimer = Timer.publish(every: 0.7, on: .main, in: .common).autoconnect()
 
     var body: some View {
@@ -385,10 +386,6 @@ struct NewGameView: View {
                     }
                     .frame(width: 170, height: 170)
                     .background(Bevel.slot)
-                    HStack(spacing: 6) {
-                        PixelButton(title: "Male", kind: look.female ? .normal : .accent, width: 80, height: 32) { look.female = false }
-                        PixelButton(title: "Female", kind: look.female ? .accent : .normal, width: 80, height: 32) { look.female = true }
-                    }
                 }
                 .padding(12)
                 .background(Bevel.panel)
@@ -397,17 +394,29 @@ struct NewGameView: View {
                     ScrollView {
                         VStack(alignment: .leading, spacing: 8) {
                             row("Name") { PixelField(placeholder: "Hero name", text: $look.name, width: 220) }
-                            ForEach(Appearance.Part.allCases) { part in
-                                row(part.title) {
-                                    HStack(spacing: 8) {
-                                        PixelButton(title: "<", width: 36, height: 30) { look[part] -= 1 }
-                                        let c = look.color(of: part)
-                                        Rectangle()
-                                            .fill(Color(red: c.0 / 255, green: c.1 / 255, blue: c.2 / 255))
-                                            .frame(width: 120, height: 22)
-                                            .padding(4)
-                                            .background(Bevel.slot)
-                                        PixelButton(title: ">", width: 36, height: 30) { look[part] += 1 }
+                            row("Body") {
+                                HStack(spacing: 6) {
+                                    PixelButton(title: "Male", kind: look.female ? .normal : .accent, width: 80, height: 30) { look.female = false }
+                                    PixelButton(title: "Female", kind: look.female ? .accent : .normal, width: 80, height: 30) { look.female = true }
+                                }
+                            }
+                            row("Skin") {
+                                colorPicker(look.skinColor, previous: { look.skin -= 1 }, next: { look.skin += 1 })
+                            }
+                            ForEach(LookSlot.allCases) { slot in
+                                row(slot.title) {
+                                    VStack(alignment: .leading, spacing: 4) {
+                                        HStack(spacing: 6) {
+                                            PixelButton(title: "<", width: 32, height: 28) { look.setStyle(look.style(of: slot) - 1, of: slot) }
+                                            PixelText(look.styleName(of: slot), size: 12, color: PixelStyle.ink, shadow: false)
+                                                .frame(width: 112)
+                                            PixelButton(title: ">", width: 32, height: 28) { look.setStyle(look.style(of: slot) + 1, of: slot) }
+                                        }
+                                        if !slot.palette.isEmpty {
+                                            colorPicker(look.color(of: slot),
+                                                        previous: { look.setColor(look.colorIndex(of: slot) - 1, of: slot) },
+                                                        next: { look.setColor(look.colorIndex(of: slot) + 1, of: slot) })
+                                        }
                                     }
                                 }
                             }
@@ -441,7 +450,10 @@ struct NewGameView: View {
         .frame(width: geometry.size.width, height: geometry.size.height)
         }
         .onAppear { refreshPreview() }
-        .onChange(of: look) { _ in refreshPreview() }
+        .onChange(of: look) { _ in
+            previewSheet = nil
+            refreshPreview()
+        }
         .onReceive(turnTimer) { _ in
             direction = (direction + 1) % 8
             refreshPreview()
@@ -456,8 +468,25 @@ struct NewGameView: View {
         }
     }
 
+    private func colorPicker(_ c: Appearance.RGB, previous: @escaping () -> Void, next: @escaping () -> Void) -> some View {
+        HStack(spacing: 6) {
+            PixelButton(title: "<", width: 32, height: 28, action: previous)
+            Rectangle()
+                .fill(Color(red: c.0 / 255, green: c.1 / 255, blue: c.2 / 255))
+                .frame(width: 104, height: 18)
+                .padding(4)
+                .background(Bevel.slot)
+            PixelButton(title: ">", width: 32, height: 28, action: next)
+        }
+    }
+
     private func refreshPreview() {
-        preview = HeroArt.preview(look, direction: direction)
+        // Build the sheet once per look; turning the preview only crops another frame.
+        if previewSheet == nil { previewSheet = HeroArt.sheet("walk", for: look) }
+        guard let sheet = previewSheet,
+              let frame = sheet.cropping(to: CGRect(x: 0, y: direction * HeroArt.frame, width: HeroArt.frame, height: HeroArt.frame))
+        else { return }
+        preview = UIImage(cgImage: frame)
     }
 
     private func start() {
