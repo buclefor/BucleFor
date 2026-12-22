@@ -23,7 +23,12 @@ enum Panel: Equatable {
 
 /// Things the hidden debug menu asks the scene to do.
 enum DebugAction {
-    case unlockAll, killEnemies, teleportHome, spawnEnemies
+    case unlockAll, killEnemies, teleportHome
+    /// Unlocks every tile up to this ring (1 = inner ring, 2 = outer ring).
+    case unlockRing(Int)
+    /// Unlocks every tile whose tier is at most this value.
+    case unlockTier(Int)
+    case spawnEnemies(Int)
 }
 
 /// Everything the SwiftUI interface shows, shared with the SpriteKit scene.
@@ -251,6 +256,25 @@ final class GameState: ObservableObject {
 
     func debugLevelUp(_ levels: Int) {
         for _ in 0..<levels where level < Progress.maxLevel { gainExperience(experienceToNext - experience) }
+    }
+
+    /// Jumps straight to a level, up or down, with an empty experience bar.
+    func debugSetLevel(_ target: Int) {
+        level = min(max(target, 1), Progress.maxLevel)
+        experience = 0
+        health = maxHealth
+        SoundBank.shared.play(.unlock, pitchJitter: 0)
+    }
+
+    func debugAddExperience(_ amount: Int) { gainExperience(amount) }
+
+    func debugAdd(_ item: ItemKind, _ amount: Int) {
+        add(item, amount)
+        SoundBank.shared.play(.pickup, pitchJitter: 0)
+    }
+
+    func debugSetTool(_ tool: Tool, level toolLevel: Int) {
+        toolLevels[tool] = min(max(toolLevel, 1), Tool.maxLevel)
     }
 
     func debugAddAllItems() {

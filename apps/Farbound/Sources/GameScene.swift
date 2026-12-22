@@ -1289,9 +1289,13 @@ final class GameScene: SKScene {
         case .teleportHome:
             hero.position = spawnPoint
             cameraNode.position = hero.position
-        case .spawnEnemies:
+        case .unlockRing(let ring):
+            raise((0..<World.tileCount).filter { World.ring(of: $0) <= ring })
+        case .unlockTier(let tier):
+            raise((0..<World.tileCount).filter { World.tiles[$0].tier <= tier })
+        case .spawnEnemies(let count):
             if let tile = World.tile(at: hero.position) {
-                for _ in 0..<5 { spawnEnemy(on: tile, near: hero.position) }
+                for _ in 0..<count { spawnEnemy(on: tile, near: hero.position) }
             }
         }
     }

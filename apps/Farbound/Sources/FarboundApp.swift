@@ -366,35 +366,150 @@ struct OptionsPanel: View {
     }
 }
 
-/// Hidden tools to try everything quickly.
+/// Groups of tools inside the Debug tab.
+enum DebugSection: String, CaseIterable {
+    case player = "Player"
+    case items = "Items"
+    case world = "World"
+    case enemies = "Enemies"
+}
+
+/// Hidden tools to try everything quickly, with amounts you can pick to test in-between states.
 struct DebugTools: View {
     @ObservedObject var state: GameState
-    private let columns = [GridItem(.adaptive(minimum: 160), spacing: 8)]
+    @State private var section: DebugSection = .player
+    @State private var targetLevel = 5
+    @State private var experienceAmount = 50
+    @State private var coinAmount = 100
+    @State private var itemIndex = 0
+    @State private var itemAmount = 10
+    @State private var ring = 1
+    @State private var tier = 1
+    @State private var enemyCount = 5
+
+    private var items: [ItemKind] { ItemKind.allCases.filter { $0 != .coin } }
 
     var body: some View {
-        LazyVGrid(columns: columns, spacing: 8) {
-            debugButton("+100 coins") { state.debugAddCoins(100) }
-            debugButton("+10000 coins") { state.debugAddCoins(10000) }
-            debugButton("+1 level") { state.debugLevelUp(1) }
-            debugButton("+10 levels") { state.debugLevelUp(10) }
-            debugButton("50 of every item") { state.debugAddAllItems() }
-            debugButton("Max tools") { state.debugMaxTools() }
-            debugButton("Unlock all islands") { state.onDebug?(.unlockAll) }
-            debugButton("Full health") { state.debugHeal() }
-            debugButton(state.godMode ? "God mode: On" : "God mode: Off") { state.godMode.toggle() }
-            debugButton(state.fastWalk ? "Fast walk: On" : "Fast walk: Off") { state.fastWalk.toggle() }
-            debugButton("Defeat all enemies") { state.onDebug?(.killEnemies) }
-            debugButton("Spawn 5 enemies") { state.onDebug?(.spawnEnemies) }
-            debugButton("Go home") { state.onDebug?(.teleportHome) }
-            debugButton("Reset level & tools") { state.debugReset() }
+        VStack(spacing: 10) {
+            HStack(spacing: 4) {
+                ForEach(DebugSection.allCases, id: \.self) { item in
+                    PixelButton(title: item.rawValue, kind: item == section ? .accent : .normal, width: 70, height: 28, size: 10) {
+                        section = item
+                    }
+                }
+            }
+            VStack(spacing: 8) {
+                switch section {
+                case .player: playerTools
+                case .items: itemTools
+                case .world: worldTools
+                case .enemies: enemyTools
+                }
+            }
+            .padding(10)
+            .frame(maxWidth: .infinity)
+            .background(Bevel.slot)
         }
     }
 
-    private func debugButton(_ title: String, action: @escaping () -> Void) -> some View {
-        PixelButton(title: title, width: 160, height: 34, size: 12) {
+    private var playerTools: some View {
+        Group {
+            PixelText("Level \(state.level)  -  XP \(state.experience)/\(state.experienceToNext)", size: 12, color: Color(white: 0.85))
+            DebugStepper(label: "Level", value: $targetLevel, range: 1...Progress.maxLevel, steps: [1, 5])
+            debugButton("Set level \(targetLevel)") { state.debugSetLevel(targetLevel) }
+            DebugStepper(label: "XP", value: $experienceAmount, range: 10...5000, steps: [10, 100])
+            debugButton("Give \(experienceAmount) XP") { state.debugAddExperience(experienceAmount) }
+            HStack(spacing: 8) {
+                debugButton("Full health") { state.debugHeal() }
+                debugButton(state.godMode ? "God mode: On" : "God mode: Off") { state.godMode.toggle() }
+            }
+            HStack(spacing: 8) {
+                debugButton(state.fastWalk ? "Fast walk: On" : "Fast walk: Off") { state.fastWalk.toggle() }
+                debugButton("Go home") { state.onDebug?(.teleportHome) }
+            }
+            debugButton("Reset level & tools", kind: .danger) { state.debugReset() }
+        }
+    }
+
+    private var itemTools: some View {
+        Group {
+            DebugStepper(label: "Coins", value: $coinAmount, range: 10...100000, steps: [100, 1000])
+            debugButton("Give \(coinAmount) coins") { state.debugAddCoins(coinAmount) }
+            let item = items[min(itemIndex, items.count - 1)]
+            HStack(spacing: 8) {
+                PixelButton(title: "<", width: 34, height: 30, size: 13) { itemIndex = (itemIndex + items.count - 1) % items.count }
+                PixelImage(name: item.textureName, height: 24)
+                PixelText("\(item.title) (\(state.count(item)))", size: 12)
+                    .frame(minWidth: 130)
+                PixelButton(title: ">", width: 34, height: 30, size: 13) { itemIndex = (itemIndex + 1) % items.count }
+            }
+            DebugStepper(label: "Amount", value: $itemAmount, range: 1...999, steps: [1, 10])
+            debugButton("Give \(itemAmount) \(item.title)") { state.debugAdd(item, itemAmount) }
+            debugButton("50 of every item") { state.debugAddAllItems() }
+            ForEach(Tool.allCases, id: \.self) { tool in
+                HStack(spacing: 6) {
+                    PixelImage(name: tool.textureName(level: state.level(of: tool)), height: 22)
+                    PixelText(tool.rawValue.capitalized, size: 12).frame(width: 74, alignment: .leading)
+                    ForEach(1...Tool.maxLevel, id: \.self) { toolLevel in
+                        PixelButton(title: "Lv\(toolLevel)", kind: state.level(of: tool) == toolLevel ? .accent : .normal, width: 54, height: 28, size: 11) {
+                            state.debugSetTool(tool, level: toolLevel)
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    private var worldTools: some View {
+        Group {
+            PixelText("Islands owned: \(state.unlockedTiles.count)/\(World.tileCount)", size: 12, color: Color(white: 0.85))
+            DebugStepper(label: "Ring", value: $ring, range: 1...2, steps: [1])
+            debugButton("Unlock up to ring \(ring)") { state.onDebug?(.unlockRing(ring)) }
+            DebugStepper(label: "Tier", value: $tier, range: 1...5, steps: [1])
+            debugButton("Unlock up to tier \(tier)") { state.onDebug?(.unlockTier(tier)) }
+            PixelText("Tier \(tier) islands need level \(1 + tier)", size: 10, color: Color(white: 0.75))
+            debugButton("Unlock all islands") { state.onDebug?(.unlockAll) }
+        }
+    }
+
+    private var enemyTools: some View {
+        Group {
+            DebugStepper(label: "Enemies", value: $enemyCount, range: 1...30, steps: [1, 5])
+            debugButton("Spawn \(enemyCount) here") { state.onDebug?(.spawnEnemies(enemyCount)) }
+            debugButton("Defeat all enemies") { state.onDebug?(.killEnemies) }
+        }
+    }
+
+    private func debugButton(_ title: String, kind: PixelButtonKind = .normal, action: @escaping () -> Void) -> some View {
+        PixelButton(title: title, kind: kind, width: 200, height: 32, size: 12) {
             action()
             SoundBank.shared.play(.open, pitchJitter: 0)
         }
+    }
+}
+
+/// Picks a number with minus and plus buttons for each step size.
+struct DebugStepper: View {
+    let label: String
+    @Binding var value: Int
+    let range: ClosedRange<Int>
+    let steps: [Int]
+
+    var body: some View {
+        HStack(spacing: 4) {
+            PixelText(label, size: 11, color: Color(white: 0.8)).frame(width: 64, alignment: .leading)
+            ForEach(steps.reversed(), id: \.self) { step in
+                PixelButton(title: "-\(step)", width: 40, height: 28, size: 10) { change(-step) }
+            }
+            PixelText("\(value)", size: 14).frame(minWidth: 56)
+            ForEach(steps, id: \.self) { step in
+                PixelButton(title: "+\(step)", width: 40, height: 28, size: 10) { change(step) }
+            }
+        }
+    }
+
+    private func change(_ delta: Int) {
+        value = min(max(value + delta, range.lowerBound), range.upperBound)
     }
 }
 
