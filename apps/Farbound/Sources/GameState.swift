@@ -18,7 +18,7 @@ enum Station: Equatable {
 }
 
 enum Panel: Equatable {
-    case inventory, shop, forge, map, options, debug
+    case inventory, shop, forge, map, options
 }
 
 /// Things the hidden debug menu asks the scene to do.

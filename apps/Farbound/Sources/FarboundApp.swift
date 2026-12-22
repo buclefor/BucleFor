@@ -92,7 +92,6 @@ struct HUDView: View {
                     case .forge: ForgePanel(state: state)
                     case .map: MapPanel(state: state)
                     case .options: OptionsPanel(state: state)
-                    case .debug: DebugPanel(state: state)
                     }
                 }
                 .transition(.scale(scale: 0.94).combined(with: .opacity))
@@ -302,55 +301,92 @@ struct InventoryPanel: View {
 }
 
 /// Sounds, music, screen orientation and leaving the game. Tapping the title five times opens the debug tools.
+/// Categories shown as tabs in the options panel.
+enum OptionsTab: String, CaseIterable {
+    case audio = "Audio"
+    case display = "Display"
+    case game = "Game"
+    case debug = "Debug"
+}
+
+/// Options split into tabs. Tapping the title five times reveals the Debug tab for good.
 struct OptionsPanel: View {
     @ObservedObject var state: GameState
+    @State private var tab: OptionsTab = .audio
     @State private var taps = 0
+    @AppStorage("debugUnlocked") private var debugUnlocked = false
+
+    private var tabs: [OptionsTab] {
+        OptionsTab.allCases.filter { $0 != .debug || debugUnlocked }
+    }
 
     var body: some View {
-        PanelFrame(title: "Options", state: state, onTitleTap: {
-            taps += 1
-            if taps >= 5 {
-                taps = 0
-                state.open(.debug)
-            }
-        }) {
-            VStack(spacing: 10) {
-                PixelButton(title: state.effectsMuted ? "Sounds: Off" : "Sounds: On", width: 240, height: 38, size: 14, action: state.toggleEffects)
-                PixelButton(title: state.musicMuted ? "Music: Off" : "Music: On", width: 240, height: 38, size: 14, action: state.toggleMusic)
-                PixelButton(title: state.landscape ? "Screen: Landscape" : "Screen: Portrait", width: 240, height: 38, size: 14, action: state.toggleOrientation)
-                PixelButton(title: "Save & quit", kind: .danger, width: 240, height: 38, size: 14) {
-                    state.panel = nil
-                    state.onQuit?()
+        PanelFrame(title: "Options", state: state, onTitleTap: titleTapped) {
+            VStack(spacing: 12) {
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(spacing: 6) {
+                        ForEach(tabs, id: \.self) { item in
+                            PixelButton(title: item.rawValue, kind: item == tab ? .accent : .normal, width: 104, height: 32, size: 13) {
+                                tab = item
+                            }
+                        }
+                    }
+                    .frame(maxWidth: .infinity)
+                }
+                switch tab {
+                case .audio:
+                    VStack(spacing: 10) {
+                        PixelButton(title: state.effectsMuted ? "Sounds: Off" : "Sounds: On", width: 240, height: 38, size: 14, action: state.toggleEffects)
+                        PixelButton(title: state.musicMuted ? "Music: Off" : "Music: On", width: 240, height: 38, size: 14, action: state.toggleMusic)
+                    }
+                case .display:
+                    PixelButton(title: state.landscape ? "Screen: Landscape" : "Screen: Portrait", width: 240, height: 38, size: 14, action: state.toggleOrientation)
+                case .game:
+                    PixelButton(title: "Save & quit", kind: .danger, width: 240, height: 38, size: 14) {
+                        state.panel = nil
+                        state.onQuit?()
+                    }
+                case .debug:
+                    DebugTools(state: state)
                 }
             }
             .padding(.vertical, 4)
         }
     }
+
+    private func titleTapped() {
+        taps += 1
+        guard taps >= 5 else { return }
+        taps = 0
+        if !debugUnlocked {
+            debugUnlocked = true
+            state.show("Debug tab unlocked")
+        }
+        tab = .debug
+    }
 }
 
 /// Hidden tools to try everything quickly.
-struct DebugPanel: View {
+struct DebugTools: View {
     @ObservedObject var state: GameState
     private let columns = [GridItem(.adaptive(minimum: 160), spacing: 8)]
 
     var body: some View {
-        PanelFrame(title: "Debug", state: state) {
-            LazyVGrid(columns: columns, spacing: 8) {
-                debugButton("+100 coins") { state.debugAddCoins(100) }
-                debugButton("+10000 coins") { state.debugAddCoins(10000) }
-                debugButton("+1 level") { state.debugLevelUp(1) }
-                debugButton("+10 levels") { state.debugLevelUp(10) }
-                debugButton("50 of every item") { state.debugAddAllItems() }
-                debugButton("Max tools") { state.debugMaxTools() }
-                debugButton("Unlock all islands") { state.onDebug?(.unlockAll) }
-                debugButton("Full health") { state.debugHeal() }
-                debugButton(state.godMode ? "God mode: On" : "God mode: Off") { state.godMode.toggle() }
-                debugButton(state.fastWalk ? "Fast walk: On" : "Fast walk: Off") { state.fastWalk.toggle() }
-                debugButton("Defeat all enemies") { state.onDebug?(.killEnemies) }
-                debugButton("Spawn 5 enemies") { state.onDebug?(.spawnEnemies) }
-                debugButton("Go home") { state.onDebug?(.teleportHome) }
-                debugButton("Reset level & tools") { state.debugReset() }
-            }
+        LazyVGrid(columns: columns, spacing: 8) {
+            debugButton("+100 coins") { state.debugAddCoins(100) }
+            debugButton("+10000 coins") { state.debugAddCoins(10000) }
+            debugButton("+1 level") { state.debugLevelUp(1) }
+            debugButton("+10 levels") { state.debugLevelUp(10) }
+            debugButton("50 of every item") { state.debugAddAllItems() }
+            debugButton("Max tools") { state.debugMaxTools() }
+            debugButton("Unlock all islands") { state.onDebug?(.unlockAll) }
+            debugButton("Full health") { state.debugHeal() }
+            debugButton(state.godMode ? "God mode: On" : "God mode: Off") { state.godMode.toggle() }
+            debugButton(state.fastWalk ? "Fast walk: On" : "Fast walk: Off") { state.fastWalk.toggle() }
+            debugButton("Defeat all enemies") { state.onDebug?(.killEnemies) }
+            debugButton("Spawn 5 enemies") { state.onDebug?(.spawnEnemies) }
+            debugButton("Go home") { state.onDebug?(.teleportHome) }
+            debugButton("Reset level & tools") { state.debugReset() }
         }
     }
 
