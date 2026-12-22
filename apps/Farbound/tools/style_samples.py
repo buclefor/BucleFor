@@ -314,9 +314,9 @@ def modern(direction, look, colors, female, scale, **args):
         texture[region] = 0.13 * strands[region]
     region = part == ID["body"]
     texture[region] = 0.025 * folds[region]
-    value = value + texture
+    value = value + texture * {0.5: 0.35, 1.0: 0.8}.get(scale, 1.25)
     levels = {0.5: 5, 1.0: 8, 2.0: 14}.get(scale, 10)
-    value = value + BAYER[yy % 4, xx % 4] / levels * 0.8
+    value = value + BAYER[yy % 4, xx % 4] / levels * (0.35 if scale < 1 else 0.8)
     value = np.clip(value, 0, 1)
     result = np.zeros((h, w, 4), float)
     darkest = {}
@@ -461,3 +461,37 @@ def drawing_styles_sheet():
                 col += 1
     build_hero.PROPORTIONS = None
     sheet.save("/tmp/style_drawing.png")
+
+
+def styles_by_resolution():
+    """Each resolution with the drawing styles that suit it best."""
+    by_style = dict(STYLES)
+    rows = [
+        (0.5, "8-BIT (24 px): big heads read best when pixels are few", ["CHIBI", "FUNKO", "CARTOON"]),
+        (1.0, "16-BIT (48 px): room for faces and outfits", ["CHIBI", "CLASSIC", "ANIME", "CARTOON"]),
+        (2.0, "32-BIT (96 px): room for real proportions and fine detail", ["CLASSIC", "ANIME", "HEROIC"]),
+    ]
+    look = dict(face="classic", hair="ponytail", head="none", top="tunic", bottom="pants", shoes="boots", cape="cape")
+    colors = dict(body=(236, 186, 148), bottom=(78, 64, 58), shoes=(110, 70, 42), top=(64, 96, 176), cape=(150, 40, 60),
+                  hair=(140, 72, 40), face=(140, 72, 40), head=(52, 116, 98))
+    cell = 168
+    poses = [(0, dict(idle=0)), (1, dict(idle=0)), (2, dict(attack=("sword", 2, 3)))]
+    most = max(len(r[2]) for r in rows)
+    width = 20 + most * len(poses) * cell + 20
+    height = 20 + len(rows) * (cell + 48)
+    sheet = Image.new("RGBA", (width, height), (22, 20, 30, 255))
+    draw = ImageDraw.Draw(sheet)
+    for row, (scale, label, names) in enumerate(rows):
+        y = 20 + row * (cell + 48)
+        draw.text((20, y), label, fill=(200, 210, 255))
+        native = int(48 * scale)
+        g = ground("32bit", native * len(names) * len(poses), native)
+        sheet.paste(Image.fromarray(g, "RGB").resize((cell * len(names) * len(poses), cell), Image.NEAREST), (20, y + 28))
+        for i, name in enumerate(names):
+            draw.text((20 + i * len(poses) * cell + 8, y + 14), name, fill=(255, 230, 160))
+            build_hero.PROPORTIONS = by_style[name]
+            for j, (d, args) in enumerate(poses):
+                sprite = modern(d, look, colors, True, scale, **args).resize((cell, cell), Image.NEAREST)
+                sheet.alpha_composite(sprite, (20 + (i * len(poses) + j) * cell, y + 28))
+    build_hero.PROPORTIONS = None
+    sheet.save("/tmp/style_by_res.png")
