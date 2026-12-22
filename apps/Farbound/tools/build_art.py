@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Paint every sprite of Hex Isles as chunky, colourful pixel art.
+"""Paint every sprite of Farbound as chunky, colourful pixel art.
 
 All art is drawn at 1 art pixel = 1 image pixel; the game scales it up with
 nearest-neighbour filtering. Every sprite gets the same dark plum outline and

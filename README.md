@@ -6,7 +6,7 @@ Cada cambio en `main` compila **todas** las apps de `apps/` en GitHub Actions y 
 
 - CodigoNeo: https://github.com/buclefor/BucleFor/releases/latest/download/CodigoNeo.ipa
 - Pixel Grove (demo RPG pixelado): https://github.com/buclefor/BucleFor/releases/latest/download/PixelGrove.ipa
-- Farbound (antes Hex Isles; islas hexagonales): https://github.com/buclefor/BucleFor/releases/latest/download/HexIsles.ipa
+- Farbound (islas hexagonales): https://github.com/buclefor/BucleFor/releases/latest/download/Farbound.ipa
 
 ## Añadir una app nueva
 

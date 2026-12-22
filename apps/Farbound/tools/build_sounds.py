@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Synthesise the chiptune sound effects and the looping music of Hex Isles.
+"""Synthesise the chiptune sound effects and the looping music of Farbound.
 
 Usage: python3 build_sounds.py   (writes WAV files into ../Resources)
 """

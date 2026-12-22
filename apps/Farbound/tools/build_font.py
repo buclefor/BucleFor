@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Build HexPixel.ttf, the blocky pixel font of the Hex Isles menus.
+"""Build HexPixel.ttf, the blocky pixel font of the Farbound menus.
 
 Every glyph is drawn on a grid: 7 rows above the baseline and 2 below for descenders.
 Each lit cell becomes a square in the outline font, so the text stays crisp at any size.

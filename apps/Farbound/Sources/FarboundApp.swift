@@ -2,7 +2,7 @@ import SpriteKit
 import SwiftUI
 
 @main
-struct HexIslesApp: App {
+struct FarboundApp: App {
     init() {
         PixelStyle.registerFont()
     }
