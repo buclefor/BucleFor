@@ -91,7 +91,7 @@ struct Appearance: Codable, Equatable {
 /// The art (tools/build_art.py) paints every body part in light grey on its own sheet, plus a
 /// "fixed" sheet with the outline, eyes, belt and tools. The layers never overlap, so stacking is a sum.
 enum HeroArt {
-    static let frame = 40
+    static let frame = 48
     private static let grey: CGFloat = 234
 
     /// Sheet kinds: "walk" (8 rows x 6 frames) and "attack" (8 rows x 27 frames: 3 swing phases per tool and level).

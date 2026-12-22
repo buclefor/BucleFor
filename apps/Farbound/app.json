@@ -9,11 +9,14 @@
     "UIRequiresFullScreen": true,
     "UISupportedInterfaceOrientations": [
       "UIInterfaceOrientationLandscapeRight",
-      "UIInterfaceOrientationLandscapeLeft"
+      "UIInterfaceOrientationLandscapeLeft",
+      "UIInterfaceOrientationPortrait"
     ],
     "UISupportedInterfaceOrientations~ipad": [
       "UIInterfaceOrientationLandscapeRight",
-      "UIInterfaceOrientationLandscapeLeft"
+      "UIInterfaceOrientationLandscapeLeft",
+      "UIInterfaceOrientationPortrait",
+      "UIInterfaceOrientationPortraitUpsideDown"
     ]
   }
 }

@@ -5,24 +5,31 @@ import SwiftUI
 enum PixelStyle {
     static let fontName = "HexPixel-Regular"
 
-    static let panel = Color(red: 0.78, green: 0.78, blue: 0.78)
-    static let panelLight = Color.white
-    static let panelDark = Color(red: 0.33, green: 0.33, blue: 0.33)
-    static let slot = Color(red: 0.55, green: 0.55, blue: 0.55)
-    static let slotDark = Color(red: 0.22, green: 0.22, blue: 0.22)
-    static let button = Color(red: 0.44, green: 0.44, blue: 0.46)
-    static let buttonLight = Color(red: 0.67, green: 0.67, blue: 0.7)
-    static let buttonDark = Color(red: 0.24, green: 0.24, blue: 0.26)
-    static let accent = Color(red: 0.33, green: 0.6, blue: 0.27)
-    static let accentLight = Color(red: 0.52, green: 0.8, blue: 0.4)
-    static let accentDark = Color(red: 0.18, green: 0.36, blue: 0.15)
-    static let danger = Color(red: 0.66, green: 0.22, blue: 0.2)
-    static let dangerLight = Color(red: 0.86, green: 0.4, blue: 0.36)
-    static let dangerDark = Color(red: 0.38, green: 0.1, blue: 0.1)
-    static let ink = Color(red: 0.25, green: 0.25, blue: 0.25)
-    static let shadow = Color(red: 0.24, green: 0.24, blue: 0.24)
-    static let warn = Color(red: 0.75, green: 0.15, blue: 0.15)
-    static let sky = Color(red: 0.36, green: 0.76, blue: 0.94)
+    private static func rgb(_ r: Double, _ g: Double, _ b: Double) -> Color { Color(red: r / 255, green: g / 255, blue: b / 255) }
+
+    // A dusky blue frame with warm buttons: chunky and square, but our own look.
+    static let border = rgb(18, 18, 30)
+    static let panel = rgb(46, 50, 74)
+    static let panelLight = rgb(78, 86, 120)
+    static let panelDark = rgb(30, 32, 50)
+    static let slot = rgb(32, 35, 54)
+    static let slotDark = rgb(20, 22, 36)
+    static let slotLight = rgb(64, 70, 100)
+    static let button = rgb(88, 98, 144)
+    static let buttonLight = rgb(122, 134, 186)
+    static let buttonDark = rgb(56, 62, 98)
+    static let accent = rgb(226, 146, 56)
+    static let accentLight = rgb(255, 194, 104)
+    static let accentDark = rgb(150, 86, 30)
+    static let danger = rgb(192, 72, 72)
+    static let dangerLight = rgb(236, 120, 110)
+    static let dangerDark = rgb(116, 36, 44)
+    static let ink = rgb(244, 236, 220)
+    static let shadow = rgb(14, 14, 24)
+    static let warn = rgb(255, 112, 100)
+    static let sky = rgb(92, 194, 240)
+    static let health = rgb(232, 72, 84)
+    static let experience = rgb(110, 210, 255)
 
     /// Registers the bundled pixel font once, before any text uses it.
     static func registerFont() {
@@ -33,31 +40,49 @@ enum PixelStyle {
     static func font(_ size: CGFloat) -> Font { .custom(fontName, size: size) }
 }
 
-/// A square box with a black rim and a light top-left and dark bottom-right bevel, like a block game's menus.
+/// A chunky box with clipped corners, a thin highlight along the top and a thicker shade along the bottom.
 struct Bevel: View {
     var fill: Color = PixelStyle.panel
     var light: Color = PixelStyle.panelLight
     var dark: Color = PixelStyle.panelDark
-    var border: Color = .black
+    var border: Color = PixelStyle.border
     var unit: CGFloat = 3
+    /// Sunken boxes have the shade at the top instead.
+    var sunken = false
 
     var body: some View {
         Canvas { context, size in
             let u = unit
+            func clipped(_ r: CGRect, _ c: CGFloat) -> Path {
+                Path { p in
+                    p.move(to: CGPoint(x: r.minX + c, y: r.minY))
+                    p.addLine(to: CGPoint(x: r.maxX - c, y: r.minY))
+                    p.addLine(to: CGPoint(x: r.maxX, y: r.minY + c))
+                    p.addLine(to: CGPoint(x: r.maxX, y: r.maxY - c))
+                    p.addLine(to: CGPoint(x: r.maxX - c, y: r.maxY))
+                    p.addLine(to: CGPoint(x: r.minX + c, y: r.maxY))
+                    p.addLine(to: CGPoint(x: r.minX, y: r.maxY - c))
+                    p.addLine(to: CGPoint(x: r.minX, y: r.minY + c))
+                    p.closeSubpath()
+                }
+            }
             let all = CGRect(origin: .zero, size: size)
-            // The rim leaves the corner pixels out, which makes the corners look chipped and square.
-            context.fill(Path(all.insetBy(dx: 0, dy: u)), with: .color(border))
-            context.fill(Path(all.insetBy(dx: u, dy: 0)), with: .color(border))
+            context.fill(clipped(all, u * 2), with: .color(border))
             let inner = all.insetBy(dx: u, dy: u)
-            context.fill(Path(inner), with: .color(dark))
-            context.fill(Path(CGRect(x: inner.minX, y: inner.minY, width: inner.width - u, height: inner.height - u)), with: .color(light))
-            context.fill(Path(inner.insetBy(dx: u, dy: u)), with: .color(fill))
+            context.fill(clipped(inner, u), with: .color(sunken ? light : dark))
+            let face = sunken
+                ? CGRect(x: inner.minX, y: inner.minY + u * 1.5, width: inner.width, height: inner.height - u * 1.5)
+                : CGRect(x: inner.minX, y: inner.minY, width: inner.width, height: inner.height - u * 1.5)
+            context.fill(clipped(face, u), with: .color(fill))
+            if !sunken {
+                context.fill(Path(CGRect(x: inner.minX + u * 2, y: inner.minY + u * 0.5, width: max(0, inner.width - u * 4), height: u * 0.75)), with: .color(light))
+            }
         }
     }
 
     static var panel: Bevel { Bevel() }
-    /// A sunken slot, dark at the top-left.
-    static var slot: Bevel { Bevel(fill: PixelStyle.slot, light: PixelStyle.slotDark, dark: .white, border: PixelStyle.slotDark, unit: 2) }
+    /// A sunken slot, darker at the top.
+    static var slot: Bevel { Bevel(fill: PixelStyle.slot, light: PixelStyle.slotDark, dark: PixelStyle.slotLight, border: PixelStyle.border, unit: 2, sunken: true) }
 }
 
 /// Text in the pixel font, with the hard drop shadow block games use on light text.
@@ -100,12 +125,13 @@ struct PixelButtonStyle: ButtonStyle {
     var enabled = true
 
     func makeBody(configuration: Configuration) -> some View {
-        let colors = enabled ? kind.colors : (Color(white: 0.3), Color(white: 0.38), Color(white: 0.2))
+        let colors = enabled ? kind.colors : (Color(white: 0.32), Color(white: 0.42), Color(white: 0.22))
         return configuration.label
             .background(Bevel(fill: configuration.isPressed ? colors.2 : colors.0,
                               light: configuration.isPressed ? colors.2 : colors.1,
-                              dark: configuration.isPressed ? colors.1 : colors.2))
-            .offset(y: configuration.isPressed ? 1 : 0)
+                              dark: colors.2, unit: 2.5))
+            .offset(y: configuration.isPressed ? 1.5 : 0)
+            .scaleEffect(configuration.isPressed ? 0.97 : 1)
     }
 }
 

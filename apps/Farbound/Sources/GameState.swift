@@ -2,8 +2,8 @@ import SwiftUI
 
 struct UnlockOffer: Equatable {
     let tile: Int
-    let name: String
     let price: Int
+    let level: Int
 }
 
 enum Station: Equatable {
@@ -18,16 +18,23 @@ enum Station: Equatable {
 }
 
 enum Panel: Equatable {
-    case inventory, shop, forge, map
+    case inventory, shop, forge, map, options, debug
+}
+
+/// Things the hidden debug menu asks the scene to do.
+enum DebugAction {
+    case unlockAll, killEnemies, teleportHome, spawnEnemies
 }
 
 /// Everything the SwiftUI interface shows, shared with the SpriteKit scene.
 final class GameState: ObservableObject {
     static let potionPrice = 6
-    static let potionHealing = 2
+    static let potionHealing = 8
+    static let berryHealing = 3
 
-    let maxHearts = 5
-    @Published var hearts = 5
+    @Published var health = 10
+    @Published private(set) var level = 1
+    @Published private(set) var experience = 0
     @Published private(set) var inventory: [ItemKind: Int] = [:]
     @Published private(set) var toolLevels: [Tool: Int] = [.pickaxe: 1, .axe: 1, .sword: 1]
     @Published var offer: UnlockOffer?
@@ -41,18 +48,32 @@ final class GameState: ObservableObject {
 
     @Published var effectsMuted = SoundBank.shared.effectsMuted
     @Published var musicMuted = SoundBank.shared.musicMuted
+    @Published var landscape = Orientation.prefersLandscape
     /// A short line shown over the game for a moment, like a hint about a pickaxe that is too weak.
     @Published var toast: String?
 
+    // Debug switches.
+    @Published var godMode = false
+    @Published var fastWalk = false
+
+    var maxHealth: Int { Progress.maxHealth(level) }
+    var experienceToNext: Int { Progress.experienceToNext(level) }
+
     /// Set by the scene; called when the player taps Unlock.
     var onUnlock: ((Int) -> Void)?
+    /// Set by the scene; plays the level-up celebration.
+    var onLevelUp: (() -> Void)?
+    /// Set by the scene; runs a debug command.
+    var onDebug: ((DebugAction) -> Void)?
     /// Set by the game session: saves right away (after buying land, or when quitting).
     var onSave: (() -> Void)?
     /// Set by the game session: saves and goes back to the title screen.
     var onQuit: (() -> Void)?
 
     init(save: SaveGame) {
-        hearts = max(1, min(maxHearts, save.hearts))
+        level = min(max(save.level ?? 1, 1), Progress.maxLevel)
+        experience = max(0, save.experience ?? 0)
+        health = min(maxHealth, max(1, save.health ?? maxHealth))
         for (key, value) in save.inventory {
             if let item = ItemKind(rawValue: key) { inventory[item] = value }
         }
@@ -65,7 +86,9 @@ final class GameState: ObservableObject {
 
     /// Copies the progress into a save.
     func write(into save: inout SaveGame) {
-        save.hearts = hearts
+        save.health = health
+        save.level = level
+        save.experience = experience
         save.inventory = Dictionary(uniqueKeysWithValues: inventory.map { ($0.key.rawValue, $0.value) })
         save.tools = Dictionary(uniqueKeysWithValues: toolLevels.map { ($0.key.rawValue, $0.value) })
         save.unlocked = unlockedTiles.sorted()
@@ -73,6 +96,8 @@ final class GameState: ObservableObject {
         save.heroY = Double(heroPosition.y)
         save.updated = Date()
     }
+
+    // MARK: Options
 
     func toggleEffects() {
         SoundBank.shared.effectsMuted.toggle()
@@ -86,6 +111,12 @@ final class GameState: ObservableObject {
         SoundBank.shared.play(.open, pitchJitter: 0)
     }
 
+    func toggleOrientation() {
+        landscape.toggle()
+        Orientation.apply(landscape: landscape)
+        SoundBank.shared.play(.open, pitchJitter: 0)
+    }
+
     func show(_ message: String) {
         toast = message
         let shown = message
@@ -93,6 +124,8 @@ final class GameState: ObservableObject {
             if self?.toast == shown { self?.toast = nil }
         }
     }
+
+    // MARK: Items
 
     func count(_ item: ItemKind) -> Int { inventory[item] ?? 0 }
     func level(of tool: Tool) -> Int { toolLevels[tool] ?? 1 }
@@ -121,9 +154,25 @@ final class GameState: ObservableObject {
         panel = nil
     }
 
+    // MARK: Experience
+
+    func gainExperience(_ amount: Int) {
+        guard level < Progress.maxLevel else { return }
+        experience += amount
+        var leveled = false
+        while experience >= experienceToNext, level < Progress.maxLevel {
+            experience -= experienceToNext
+            level += 1
+            leveled = true
+        }
+        if leveled {
+            health = maxHealth
+            onLevelUp?()
+        }
+    }
+
     // MARK: Land
 
-    /// Land is bought with coins only.
     func canAfford(_ price: Int) -> Bool { count(.coin) >= price }
 
     func spendCoins(_ price: Int) -> Bool {
@@ -132,9 +181,13 @@ final class GameState: ObservableObject {
 
     func requestUnlock() {
         guard let offer = offer else { return }
-        if canAfford(offer.price) {
+        if level < offer.level {
+            show("Reach level \(offer.level) to settle here")
+            SoundBank.shared.play(.deny)
+        } else if canAfford(offer.price) {
             onUnlock?(offer.tile)
         } else {
+            show("You need \(offer.price) coins")
             SoundBank.shared.play(.deny)
         }
     }
@@ -150,13 +203,16 @@ final class GameState: ObservableObject {
         }
     }
 
-    func sell(_ offer: SellOffer) {
-        if take([ItemAmount(item: offer.item, amount: offer.amount)]) {
-            add(.coin, offer.coins)
-            SoundBank.shared.play(.coin, pitchJitter: 0)
-        } else {
+    /// Sells `bundles` bundles of the offer (or as many as the player has, when nil).
+    func sell(_ offer: SellOffer, bundles: Int? = 1) {
+        let possible = count(offer.item) / offer.amount
+        let selling = min(possible, bundles ?? possible)
+        guard selling > 0, take([ItemAmount(item: offer.item, amount: offer.amount * selling)]) else {
             SoundBank.shared.play(.deny)
+            return
         }
+        add(.coin, offer.coins * selling)
+        SoundBank.shared.play(.coin, pitchJitter: 0)
     }
 
     // MARK: Forge
@@ -173,20 +229,46 @@ final class GameState: ObservableObject {
 
     // MARK: Healing
 
-    /// Berries heal one heart, potions two.
     func use(_ item: ItemKind) {
         let healing: Int
         switch item {
-        case .berry: healing = 1
+        case .berry: healing = GameState.berryHealing
         case .potion: healing = GameState.potionHealing
         default: return
         }
-        guard count(item) > 0, hearts < maxHearts, !isDown else {
+        guard count(item) > 0, health < maxHealth, !isDown else {
             SoundBank.shared.play(.deny)
             return
         }
         inventory[item] = count(item) - 1
-        hearts = min(maxHearts, hearts + healing)
+        health = min(maxHealth, health + healing)
         SoundBank.shared.play(item == .potion ? .heal : .eat, pitchJitter: 0)
+    }
+
+    // MARK: Debug
+
+    func debugAddCoins(_ amount: Int) { add(.coin, amount) }
+
+    func debugLevelUp(_ levels: Int) {
+        for _ in 0..<levels where level < Progress.maxLevel { gainExperience(experienceToNext - experience) }
+    }
+
+    func debugAddAllItems() {
+        for item in ItemKind.allCases where item != .coin { add(item, 50) }
+        SoundBank.shared.play(.pickup, pitchJitter: 0)
+    }
+
+    func debugMaxTools() {
+        for tool in Tool.allCases { toolLevels[tool] = Tool.maxLevel }
+        SoundBank.shared.play(.unlock, pitchJitter: 0)
+    }
+
+    func debugHeal() { health = maxHealth }
+
+    func debugReset() {
+        level = 1
+        experience = 0
+        health = maxHealth
+        toolLevels = [.pickaxe: 1, .axe: 1, .sword: 1]
     }
 }

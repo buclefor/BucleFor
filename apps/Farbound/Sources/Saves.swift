@@ -8,7 +8,9 @@ struct SaveGame: Codable, Identifiable {
     var created = Date()
     var updated = Date()
     var appearance: Appearance
-    var hearts = 5
+    var health: Int?
+    var level: Int?
+    var experience: Int?
     var inventory: [String: Int] = [:]
     var tools: [String: Int] = [:]
     var unlocked: [Int] = [0]

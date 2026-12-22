@@ -120,9 +120,10 @@ struct TitleView: View {
     @ObservedObject var model: AppModel
 
     var body: some View {
+        GeometryReader { geometry in
         ZStack {
             TitleBackground()
-            HStack(spacing: 40) {
+            AdaptiveStack(wide: geometry.size.width > geometry.size.height, spacing: 40) {
                 if let image = HeroArt.preview(Appearance(), direction: 1) {
                     Image(uiImage: image).interpolation(.none).resizable().frame(width: 160, height: 160)
                 }
@@ -144,6 +145,23 @@ struct TitleView: View {
                     }
                 }
             }
+        }
+        .frame(width: geometry.size.width, height: geometry.size.height)
+        }
+    }
+}
+
+/// Side by side in landscape, stacked in portrait.
+struct AdaptiveStack<Content: View>: View {
+    let wide: Bool
+    var spacing: CGFloat = 16
+    @ViewBuilder let content: () -> Content
+
+    var body: some View {
+        if wide {
+            HStack(alignment: .center, spacing: spacing, content: content)
+        } else {
+            VStack(spacing: spacing, content: content)
         }
     }
 }
@@ -193,8 +211,9 @@ struct SavesView: View {
                 }
             }
             .padding(16)
-            .frame(width: 600)
-            .frame(maxHeight: 340)
+            .frame(maxWidth: 600)
+            .frame(maxHeight: 520)
+            .padding(12)
             .background(Bevel.panel)
 
             if let save = pendingDelete {
@@ -243,9 +262,10 @@ struct NewGameView: View {
     private let turnTimer = Timer.publish(every: 0.7, on: .main, in: .common).autoconnect()
 
     var body: some View {
+        GeometryReader { geometry in
         ZStack {
             TitleBackground()
-            HStack(alignment: .top, spacing: 16) {
+            AdaptiveStack(wide: geometry.size.width > geometry.size.height, spacing: 12) {
                 VStack(spacing: 10) {
                     PixelText("Character", size: 18, color: PixelStyle.ink, shadow: false)
                     ZStack {
@@ -303,10 +323,12 @@ struct NewGameView: View {
                     }
                 }
                 .padding(12)
-                .frame(width: 420)
+                .frame(width: min(420, geometry.size.width - 24))
                 .background(Bevel.panel)
             }
             .padding(.vertical, 12)
+        }
+        .frame(width: geometry.size.width, height: geometry.size.height)
         }
         .onAppear { refreshPreview() }
         .onChange(of: look) { _ in refreshPreview() }

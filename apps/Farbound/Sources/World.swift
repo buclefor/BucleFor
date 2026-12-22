@@ -288,6 +288,17 @@ enum Biome: Int, CaseIterable, Codable {
         }
     }
 
+    /// Which enemies live here, with weights.
+    var enemies: [(kind: EnemyKind, weight: Int)] {
+        switch self {
+        case .meadow: return [(.slime, 3), (.beetle, 2)]
+        case .forest: return [(.beetle, 2), (.shroom, 2), (.bat, 1), (.slime, 1)]
+        case .blossom: return [(.shroom, 2), (.slime, 2), (.bat, 1)]
+        case .desert: return [(.scorpion, 3), (.slime, 1)]
+        case .snow: return [(.golem, 2), (.bat, 2), (.slime, 1)]
+        }
+    }
+
     /// Row of the slime sheet with this biome's colour.
     var slimeRow: Int {
         switch self {
@@ -331,6 +342,108 @@ enum Biome: Int, CaseIterable, Codable {
         case .snow: return ["Peaks", "Tundra", "Frost", "Glacier", "Snowfield"]
         }
     }
+}
+
+/// The creatures that roam the islands. Each biome has its own mix; all are drawn facing right.
+enum EnemyKind: String, CaseIterable {
+    case slime, beetle, bat, scorpion, golem, shroom
+
+    var textureName: String { "enemy_" + rawValue }
+
+    var frameSize: CGSize {
+        switch self {
+        case .slime: return CGSize(width: 26, height: 22)
+        case .beetle: return CGSize(width: 30, height: 20)
+        case .bat: return CGSize(width: 30, height: 24)
+        case .scorpion: return CGSize(width: 34, height: 24)
+        case .golem: return CGSize(width: 30, height: 32)
+        case .shroom: return CGSize(width: 24, height: 26)
+        }
+    }
+
+    /// Pixels from the bottom of the frame to the feet.
+    var footOffset: CGFloat {
+        switch self {
+        case .bat: return -6
+        case .golem: return 2
+        default: return 1.5
+        }
+    }
+
+    var title: String { rawValue.capitalized }
+
+    var baseHealth: CGFloat {
+        switch self {
+        case .slime: return 3
+        case .beetle: return 4
+        case .bat: return 2.5
+        case .scorpion: return 4
+        case .golem: return 7
+        case .shroom: return 3.5
+        }
+    }
+
+    var speed: CGFloat {
+        switch self {
+        case .slime: return 62
+        case .beetle: return 40
+        case .bat: return 58
+        case .scorpion: return 52
+        case .golem: return 26
+        case .shroom: return 44
+        }
+    }
+
+    /// How close the enemy notices the hero.
+    var sight: CGFloat {
+        switch self {
+        case .golem: return 80
+        case .bat: return 130
+        default: return 110
+        }
+    }
+
+    var animationSpeed: CGFloat {
+        switch self {
+        case .bat: return 14
+        case .golem: return 6
+        case .slime: return 8
+        default: return 10
+        }
+    }
+
+    var color: UIColor {
+        switch self {
+        case .slime: return UIColor(red: 0.5, green: 0.88, blue: 0.47, alpha: 1)
+        case .beetle: return UIColor(red: 0.36, green: 0.47, blue: 0.8, alpha: 1)
+        case .bat: return UIColor(red: 0.5, green: 0.33, blue: 0.6, alpha: 1)
+        case .scorpion: return UIColor(red: 0.84, green: 0.48, blue: 0.24, alpha: 1)
+        case .golem: return UIColor(red: 0.66, green: 0.88, blue: 1, alpha: 1)
+        case .shroom: return UIColor(red: 0.88, green: 0.3, blue: 0.36, alpha: 1)
+        }
+    }
+
+    var drops: [Drop] {
+        switch self {
+        case .slime, .beetle, .bat: return [Drop(item: .goo, amount: 1...2, chance: 1)]
+        case .scorpion: return [Drop(item: .goo, amount: 1...2, chance: 1), Drop(item: .copper, amount: 1...1, chance: 0.2)]
+        case .golem: return [Drop(item: .goo, amount: 1...2, chance: 1), Drop(item: .stone, amount: 2...3, chance: 1), Drop(item: .iron, amount: 1...1, chance: 0.25)]
+        case .shroom: return [Drop(item: .goo, amount: 1...1, chance: 1), Drop(item: .mushroom, amount: 1...2, chance: 0.6)]
+        }
+    }
+}
+
+/// Levels of the player: experience comes from defeating enemies, and each level adds health and strength.
+enum Progress {
+    static let maxLevel = 50
+
+    static func experienceToNext(_ level: Int) -> Int { 10 + level * level * 6 }
+    static func maxHealth(_ level: Int) -> Int { 10 + 2 * (level - 1) }
+    static func damageBonus(_ level: Int) -> CGFloat { CGFloat(level - 1) * 0.35 }
+
+    static func enemyHealth(_ kind: EnemyKind, level: Int) -> CGFloat { kind.baseHealth * (1 + 0.45 * CGFloat(level - 1)) }
+    static func enemyDamage(level: Int) -> Int { 1 + level / 2 }
+    static func enemyExperience(level: Int) -> Int { 3 + level * 2 }
 }
 
 enum Tool: String, CaseIterable, Identifiable {
@@ -392,6 +505,11 @@ struct LandTile {
     let tier: Int
     let price: Int
     let slimeCount: Int
+
+    /// Land is bought with coins, but only once the player is strong enough for it.
+    var requiredLevel: Int { 1 + tier }
+    /// Enemies here are around this level.
+    var enemyLevel: ClosedRange<Int> { (1 + tier)...(2 + tier) }
 }
 
 /// Water that stays water inside the tiles: ponds, lakes and bays.

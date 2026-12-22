@@ -177,8 +177,7 @@ def ghost_tile():
 
 # MARK: - Characters
 
-FRAME = 40                 # character frames are 40x40 so tools fit in every direction
-FEET_Y = 35.5
+FRAME = 48                 # character frames are 48x48 so tools fit in every direction
 CHAR_OUTLINE = (34, 24, 38)
 
 ADVENTURER = dict(
@@ -204,7 +203,7 @@ def thick_line(c, p0, p1, width, color):
     return c.poly([(p0[0] + nx, p0[1] + ny), (p1[0] + nx, p1[1] + ny), (p1[0] - nx, p1[1] - ny), (p0[0] - nx, p0[1] - ny)], color)
 
 
-def draw_tool(c, kind, level, grip, angle):
+def draw_tool(c, kind, level, grip, angle, scale=1.2):
     """A tool held at `grip`, pointing along `angle` (image radians, 0 = right, pi/2 = down)."""
     # Things pointing toward or away from the camera look a little shorter.
     ux, uy = math.cos(angle), math.sin(angle)
@@ -214,6 +213,7 @@ def draw_tool(c, kind, level, grip, angle):
     light, dark = shade(metal, 1.35), shade(metal, 0.72)
 
     def at(along, across=0.0):
+        along, across = along * scale, across * scale
         return (grip[0] + ux * along + nx * across, grip[1] + uy * along + ny * across)
 
     if kind == "sword":
@@ -240,7 +240,7 @@ def draw_tool(c, kind, level, grip, angle):
 
 def tool_icon(kind, level):
     c = Canvas(20, 20)
-    draw_tool(c, kind, level, (6, 14), -math.pi / 4)
+    draw_tool(c, kind, level, (6, 14), -math.pi / 4, scale=1.0)
     return c.outline(CHAR_OUTLINE)
 
 
@@ -257,60 +257,70 @@ TEMPLATE = dict(
 def person_frame(direction, look, step=None, idle=0, attack=None, female=False, include_tool=True):
     """One frame of a person facing direction*45 degrees (0 = towards the camera, 2 = right).
 
-    `attack` is (tool, level, phase) with phase 0 = wind-up, 1 = mid swing, 2 = strike. The swing
-    always ends pointing exactly where the person faces, so a downward blow really goes down.
+    `step` is 0-7 through a walk cycle, `idle` 0-3 through a breath. `attack` is (tool, level, phase)
+    with 6 phases: two of wind-up, a fast smear, the strike, follow-through and recovery. The strike
+    always points exactly where the person faces, so a downward blow really goes down.
     Every pixel remembers which body part painted it (canvas.ids), so the frame can be split into
     layers that the game tints with the player's chosen colours.
     """
+    K = FRAME / 40.0
     phi = direction * math.pi / 4
     fx, fz = math.sin(phi), math.cos(phi)          # facing: screen right, towards the viewer
     px, pz = math.cos(phi), -math.sin(phi)         # the person's own right-hand side
     c = Canvas(FRAME, FRAME)
     cx = FRAME / 2
     walking = step is not None
-    swing = [2.6, 0, -2.6, 0][step] if walking else 0
-    bob = ([0, -1, 0, -1][step] if walking else 0) + (0.5 if idle == 1 else 0)
-    lean = (0, 0)
-    if attack is not None and attack[2] == 2:
-        lean = (fx * 1.2, fz * 0.6)
-    bx, by = cx + lean[0], bob + lean[1]
-    shoulders = 4.4 if female else 5.0
+    theta = (step or 0) * 2 * math.pi / 8
+    stride = math.sin(theta) * 3.4 if walking else 0
+    bob = -0.9 * abs(math.sin(theta)) + 0.5 if walking else [0, 0.35, 0.7, 0.35][idle % 4]
+    lean_x, lean_y = (fx * 0.5, 0) if walking else (0, 0)
+    phase = attack[2] if attack is not None else None
+    if attack is not None:
+        lean = [-0.4, -0.8, 0.6, 1.5, 1.2, 0.5][phase]
+        lean_x, lean_y = fx * lean * 1.1, fz * lean * 0.5
+        bob = [0.6, 1.0, 0.2, 0.4, 0.6, 0.3][phase]
+    bx, by = cx + lean_x, bob + lean_y
+    shoulders = 5.3 if female else 6.1
 
-    # Screen direction of the facing (y grows downward, toward the viewer).
     face_angle = math.atan2(fz * 0.75, fx)
     tool_angle = None
     grip = None
     if attack is not None:
-        tool, level, phase = attack
+        tool, level, _ = attack
         sign = -1 if fx > 0.2 or (abs(fx) <= 0.2 and fz > 0) else 1
-        tool_angle = face_angle + sign * [2.5, 1.2, 0.0][phase]
-        reach = [2.5, 4.5, 6.5][phase]
-        grip = (bx + math.cos(face_angle) * reach * 0.8 + math.cos(tool_angle) * 1.5,
-                20 + by + math.sin(face_angle) * reach * 0.45 + math.sin(tool_angle) * 1.2 - [3, 1.5, 0][phase])
+        tool_angle = face_angle + sign * [2.4, 2.8, 1.4, 0.0, -0.45, -0.2][phase]
+        reach = [3, 2, 5, 7.5, 7, 4.5][phase] * K
+        lift = [3.6, 4.4, 2, 0, 0, 1][phase] * K
+        grip = (bx + math.cos(face_angle) * reach * 0.8 + math.cos(tool_angle) * 1.8,
+                24 * K + by + math.sin(face_angle) * reach * 0.45 + math.sin(tool_angle) * 1.4 - lift)
         if abs(fx) < 0.3:
             # Straight up or down: swing with the right hand so the tool is not hidden by the body.
-            grip = (grip[0] + px * 3.5, grip[1])
+            grip = (grip[0] + px * 4.2, grip[1])
     c.grip, c.tool_angle = grip, tool_angle
 
     parts = []
+    feet_y = FRAME - 4.5
     for side in (-1, 1):
-        s = swing * side
-        hip = (bx + side * 2.2 * px, 27 + by)
-        foot = (cx + side * 2.3 * px + s * fx, FEET_Y - 1.5 + (side * 2.3 * pz + s * fz) * 0.45 - (1 if walking and s < 0 else 0))
-        depth = side * 2.3 * pz + s * fz
+        s = stride * side
+        lift = max(0.0, math.cos(theta) * side) * 1.8 if walking else 0
+        hip = (bx + side * 2.6 * px, 32.4 + by)
+        foot = (cx + side * 2.7 * px + s * fx, feet_y - 1.8 + (side * 2.7 * pz + s * fz) * 0.45 - lift)
+        depth = side * 2.7 * pz + s * fz
         parts.append((depth - 0.4, "leg", hip, foot))
-        shoulder = (bx + side * shoulders * px, 19.5 + by + side * pz * 0.6)
-        if grip is not None:
+        shoulder = (bx + side * shoulders * px, 23.4 + by + side * pz * 0.7)
+        if grip is not None and (side == 1 or abs(fx) > 0.3):
             hand = grip
         else:
-            hand = (shoulder[0] - s * fx * 0.6 + side * px * 0.4, shoulder[1] + 6 - abs(s) * 0.3)
-        parts.append((side * 5.0 * pz + (2 if grip is not None and fz > -0.3 else 0), "arm", shoulder, hand))
-    parts.append((0, "torso", (bx, 23 + by), None))
+            arm_swing = -s * 0.75
+            hand = (shoulder[0] + arm_swing * fx + side * px * 0.5, shoulder[1] + 7.2 - abs(arm_swing) * 0.25 + arm_swing * fz * 0.3)
+        parts.append((side * 6.0 * pz + (2 if grip is not None and fz > -0.3 else 0), "arm", shoulder, hand))
+    parts.append((0, "torso", (bx, 27.6 + by), None))
     if look["cape"]:
-        parts.append((-fz * 3.5, "cape", (bx, 18.5 + by), None))
+        parts.append((-fz * 4.2, "cape", (bx, 22.2 + by), None))
     if look["sheath"]:
-        hip = (bx - 4.4 * px, 26.5 + by)
-        parts.append((-4.4 * pz - 0.2, "sheath", hip, None))
+        parts.append((-5.3 * pz - 0.2, "sheath", (bx - 5.3 * px, 31.8 + by), None))
+    if look["sheath"]:
+        parts.append((5.4 * pz - 0.1, "pouch", (bx + 5.4 * px, 31.5 + by), None))
     tool_behind = attack is not None and math.sin(tool_angle) < -0.2 and fz < 0.2
     if attack is not None and include_tool:
         parts.append((-9 if tool_behind else 9, "tool", grip, None))
@@ -319,70 +329,87 @@ def person_frame(direction, look, step=None, idle=0, attack=None, female=False, 
     for _, kind, a, b in parts:
         if kind == "leg":
             c.part = 5
-            thick_line(c, a, (b[0], b[1] - 1), 2.6, look["pants"])
+            thick_line(c, a, (b[0], b[1] - 1.5), 3.2, look["pants"])
+            thick_line(c, (a[0] + 0.9 * px, a[1]), (b[0] + 0.9 * px, b[1] - 2), 0.9, shade(look["pants"], 0.8))
             c.part = 6
-            c.ball(b[0] + fx * 0.6, b[1], 2.0, 1.4, look["boot"], highlight=False)
+            boot = c.ball(b[0] + fx * 0.8, b[1], 2.5, 1.8, look["boot"], highlight=False)
+            c.fill(boot & (c.yy > b[1] + 0.8), shade(look["boot"], 0.62))
+            c.rect(int(round(b[0] - 1.5)), int(round(b[1] - 2.6)), int(round(b[0] + 1.5)), int(round(b[1] - 1.6)), shade(look["boot"], 1.15))
         elif kind == "arm":
             c.part = 4
-            thick_line(c, a, b, 2.3, look["tunic"])
+            thick_line(c, a, b, 2.9, look["tunic"])
+            thick_line(c, (a[0], a[1] + 0.8), (b[0], b[1] + 0.6), 1.0, shade(look["tunic"], 0.82))
             c.part = 1
-            c.ball(b[0], b[1], 1.2, 1.2, look["skin"], highlight=False)
+            c.ball(b[0], b[1], 1.5, 1.5, look["skin"], highlight=False)
         elif kind == "torso":
             x, y = a
             c.part = 4
             if female:
-                # A tunic that flares into a short skirt.
-                c.poly([(x - 4.2, y + 2), (x + 4.2, y + 2), (x + 5.6, y + 7.5), (x - 5.6, y + 7.5)], shade(look["tunic"], 0.85))
-            body = c.ball(x, y, 4.4 if female else 4.8, 5.4, look["tunic"], light=1.15, dark=0.8)
-            c.fill(body & (c.yy > y + 4.2), shade(look["tunic"], 0.7))
-            c.part = 0
-            c.fill(body & (np.abs(c.yy - (y + 3.0)) < 0.75), look["belt"])
+                c.poly([(x - 5, y + 2.5), (x + 5, y + 2.5), (x + 6.8, y + 9), (x - 6.8, y + 9)], shade(look["tunic"], 0.86))
+                c.poly([(x + 1, y + 2.5), (x + 5, y + 2.5), (x + 6.8, y + 9), (x + 2, y + 9)], shade(look["tunic"], 0.74))
+            body = c.ball(x, y, 5.3 if female else 5.8, 6.5, look["tunic"], light=1.15, dark=0.8)
+            c.fill(body & (c.yy > y + 5.0), shade(look["tunic"], 0.66))
+            # Cloth folds and a lighter trim along the hem.
             if fz > -0.2:
-                c.dot(int(round(x + fx * 3.2)), int(round(y + 3)), look["buckle"])
-            # Shoulder mantle of the hood.
+                c.fill(body & (np.abs(c.xx - (x + fx * 2.2)) < 0.5) & (c.yy > y - 2) & (c.yy < y + 3), shade(look["tunic"], 0.78))
+            c.fill(body & (c.yy > y + 5.0) & (c.yy < y + 6.0), shade(look["tunic"], 1.18))
+            c.part = 0
+            c.fill(body & (np.abs(c.yy - (y + 3.6)) < 0.9), look["belt"])
+            if fz > -0.2:
+                bxk = int(round(x + fx * 3.8))
+                c.rect(bxk, int(round(y + 3)), bxk + 2, int(round(y + 4.5)), look["buckle"])
             c.part = 3
-            mantle = c.ellipse_mask(x, y - 4.2, shoulders + 0.6, 2.4)
+            mantle = c.ellipse_mask(x, y - 5, shoulders + 0.9, 2.9)
             c.fill(mantle, look["hood"])
-            c.fill(mantle & (c.yy > y - 3.4), shade(look["hood"], 0.8))
+            c.fill(mantle & (c.yy > y - 4.0), shade(look["hood"], 0.8))
+            c.fill(mantle & (c.yy < y - 6.6), shade(look["hood"], 1.2))
         elif kind == "cape":
             x, y = a
             c.part = 3
             spread = 1.0 - 0.35 * abs(fx)
-            pts = [(x - 5 * spread, y), (x + 5 * spread, y), (x + 6.5 * spread - fx * 1.5, y + 12), (x - 6.5 * spread - fx * 1.5, y + 12)]
+            sway = (math.sin(theta) * 0.8 if walking else 0) - fx * 1.8
+            low = y + 14.5
+            pts = [(x - 6 * spread, y), (x + 6 * spread, y), (x + 7.8 * spread + sway, low), (x - 7.8 * spread + sway, low)]
             c.poly(pts, shade(look["hood"], 0.85))
-            c.poly([(x, y), (x + 5 * spread, y), (x + 6.5 * spread - fx * 1.5, y + 12), (x + 1 - fx * 1.5, y + 12)], shade(look["hood"], 0.72))
+            c.poly([(x, y), (x + 6 * spread, y), (x + 7.8 * spread + sway, low), (x + 1.2 + sway, low)], shade(look["hood"], 0.72))
+            for k in (-3.4, 3.0):
+                thick_line(c, (x + k * spread * 0.6, y + 3), (x + k * spread + sway, low - 0.5), 0.8, shade(look["hood"], 0.64))
         elif kind == "sheath":
             x, y = a
             c.part = 0
-            back = (x - fx * 4.5, y + 6.5 - fz * 1.5)
-            thick_line(c, (x, y), back, 2.0, look["sheath"])
+            back = (x - fx * 5.4, y + 7.8 - fz * 1.8)
+            thick_line(c, (x, y), back, 2.4, look["sheath"])
+            thick_line(c, (x, y), back, 0.8, shade(look["sheath"], 1.3))
             c.dot(int(round(back[0])), int(round(back[1])), look["buckle"])
             if look["sheathed"] and attack is None:
-                hilt = (x + fx * 2.5, y - 2.5 + fz * 0.5)
-                thick_line(c, (x, y), hilt, 1.4, look["hilt"])
-                thick_line(c, (x - 1.5 * px, y - 0.5), (x + 1.5 * px, y + 0.5), 1.0, (200, 160, 70))
+                hilt = (x + fx * 3, y - 3 + fz * 0.6)
+                thick_line(c, (x, y), hilt, 1.6, look["hilt"])
+                thick_line(c, (x - 1.8 * px, y - 0.6), (x + 1.8 * px, y + 0.6), 1.2, (200, 160, 70))
+        elif kind == "pouch":
+            x, y = a
+            c.part = 0
+            c.ball(x, y + 1.2, 1.9, 1.7, (128, 88, 56), highlight=False)
+            c.dot(int(round(x)), int(round(y + 0.4)), look["buckle"])
         elif kind == "tool":
             c.part = 0
             draw_tool(c, attack[0], attack[1], a, tool_angle)
 
     # Head inside a hood: the face shows only where it looks toward its facing.
-    hx, hy = bx, 12.5 + by
-    rx, ry = 5.3, 5.1
+    hx, hy = bx, 15 + by * 0.8
+    rx, ry = 6.4, 6.1
     if female and fz < 0.9:
-        # A long braid falls from under the hood at the back.
         c.part = 2
-        braid_x = hx - fx * 3.5
-        for k in range(5):
-            c.ball(braid_x - fx * 0.4 * k, hy + 3 + k * 1.8, 1.4, 1.1, look["hair"], highlight=False)
+        braid_x = hx - fx * 4.2
+        for k in range(6):
+            c.ball(braid_x - fx * 0.5 * k + (math.sin(theta + k) * 0.3 if walking else 0), hy + 3.5 + k * 2.0, 1.6, 1.25, look["hair"], highlight=False)
     c.part = 3
-    hood = c.ellipse_mask(hx - fx * 0.6, hy - 0.6, rx + 1.3, ry + 1.2)
+    hood = c.ellipse_mask(hx - fx * 0.7, hy - 0.7, rx + 1.6, ry + 1.4)
     c.fill(hood, look["hood"])
-    c.fill(hood & ((c.xx - hx) * 0.55 + (c.yy - hy) * 0.85 > 3.2), shade(look["hood"], 0.78))
-    c.fill(hood & ((c.xx - hx) * 0.55 + (c.yy - hy) * 0.85 < -4.4), shade(look["hood"], 1.2))
-    # The pointed tip of the hood hangs at the back.
+    c.fill(hood & ((c.xx - hx) * 0.55 + (c.yy - hy) * 0.85 > 3.8), shade(look["hood"], 0.78))
+    c.fill(hood & ((c.xx - hx) * 0.55 + (c.yy - hy) * 0.85 < -5.4), shade(look["hood"], 1.22))
     if fz < 0.8:
-        tip = (hx - fx * 6.5, hy + 1.5 - fz * 1.5)
-        c.poly([(hx - fx * 3, hy - 4), tip, (hx - fx * 3, hy + 2)], shade(look["hood"], 0.88))
+        tip = (hx - fx * 7.8, hy + 1.8 - fz * 1.8)
+        c.poly([(hx - fx * 3.6, hy - 4.8), tip, (hx - fx * 3.6, hy + 2.4)], shade(look["hood"], 0.88))
     nx = (c.xx - hx) / rx
     ny = (c.yy - hy) / ry
     head = nx ** 2 + ny ** 2 <= 1
@@ -390,25 +417,44 @@ def person_frame(direction, look, step=None, idle=0, attack=None, female=False, 
     toward = nx * fx + nz * fz
     lateral = nx * px + nz * pz
     face = head & (toward > 0.3) & (ny > -0.5) & (np.abs(lateral) < 0.7)
+    # A soft shadow of the hood around the face.
+    c.fill(head & (toward > 0.2) & (ny > -0.6) & (np.abs(lateral) < 0.8) & ~face, shade(look["hood"], 0.6))
     c.part = 1
     c.fill(face, look["skin"])
     c.fill(face & ((nx * 0.6 + ny * 0.8) > 0.45), shade(look["skin"], 0.86))
     c.part = 2
-    c.fill(face & (ny < -0.22), look["hair"])
+    fringe = face & (ny < -0.2)
+    c.fill(fringe, look["hair"])
+    c.fill(fringe & (((c.xx + c.yy).astype(int) % 3) == 0), shade(look["hair"], 0.78))
     if female:
-        # Locks of hair framing the face.
-        c.fill(face & (np.abs(lateral) > 0.48) & (ny < 0.5), look["hair"])
+        c.fill(face & (np.abs(lateral) > 0.48) & (ny < 0.6), look["hair"])
     c.outline(CHAR_OUTLINE)
 
     c.part = 0
+    blink = idle == 3
     for offset in (-0.38, 0.38):
         a = phi + offset
         if math.cos(a) > 0.35:
             ex = int(round(hx - 0.5 + rx * 0.7 * math.sin(a)))
-            ey = int(round(hy + 0.3))
-            c.rect(ex, ey, ex + 1, ey + 2, look["eye"])
+            ey = int(round(hy + 0.4))
+            if blink:
+                c.rect(ex, ey + 1, ex + 1, ey + 2, look["eye"])
+            else:
+                c.rect(ex, ey, ex + 1, ey + 2, look["eye"])
+                c.dot(ex, ey, (240, 240, 255))
+                c.dot(ex, ey + 1, look["eye"])
             if female:
-                c.dot(ex + (1 if math.sin(a) > 0 else -1), ey, look["eye"])
+                c.dot(ex + (1 if math.sin(a) > 0 else -1), ey - (0 if not blink else -1), look["eye"])
+    if attack is not None and phase in (2, 3):
+        # A faint smear along the path of the blow.
+        tool, level, _ = attack
+        sign = -1 if fx > 0.2 or (abs(fx) <= 0.2 and fz > 0) else 1
+        r = 14.5 * K
+        for k in range(14):
+            a = face_angle + sign * (1.6 if phase == 3 else 2.6) * (1 - k / 14)
+            x, y = grip[0] + math.cos(a) * r, grip[1] + math.sin(a) * r * 0.8
+            if 0 <= x < FRAME and 0 <= y < FRAME and c.px[int(y), int(x), 3] == 0:
+                c.px[int(y), int(x)] = (255, 255, 255, 70 + k * 10)
     return c
 
 
@@ -427,14 +473,15 @@ def layered_sheet(frames_for):
 
 
 TOOLS = ["pickaxe", "axe", "sword"]
+ATTACK_FRAMES = 6
 
 
 def character_sheets(female):
-    """Walk sheet (8 rows, idle 0-1 and walk 2-5) and attack atlas (8 rows; 3 swing phases for each tool and level)."""
-    walk = layered_sheet(lambda d: [person_frame(d, TEMPLATE, idle=0, female=female), person_frame(d, TEMPLATE, idle=1, female=female)]
-                         + [person_frame(d, TEMPLATE, step=s, female=female) for s in range(4)])
+    """Walk sheet (8 rows: idle 0-3, walk 4-11) and attack atlas (8 rows; 6 swing frames for each tool and level)."""
+    walk = layered_sheet(lambda d: [person_frame(d, TEMPLATE, idle=i, female=female) for i in range(4)]
+                         + [person_frame(d, TEMPLATE, step=s, female=female) for s in range(8)])
     attack = layered_sheet(lambda d: [person_frame(d, TEMPLATE, attack=(t, l, p), female=female)
-                                      for t in TOOLS for l in range(3) for p in range(3)])
+                                      for t in TOOLS for l in range(3) for p in range(ATTACK_FRAMES)])
     return walk, attack
 
 
@@ -602,6 +649,173 @@ def slime_frame(color, step):
     c.dot(14, ey - 2, (40, 24, 48))
     return c
 
+
+
+# MARK: - Enemies (side view facing right; the game mirrors them when they walk left)
+
+ENEMY_FRAMES = 6
+
+
+def slime6(step, color=(130, 224, 120)):
+    c = Canvas(26, 22)
+    t = step / ENEMY_FRAMES * 2 * math.pi
+    squash = math.sin(t)
+    rx, ry = 9 + squash * 1.4, 7 - squash * 1.2
+    lift = max(0.0, -math.sin(t)) * 3
+    cy = 20 - ry - lift
+    body = c.ball(13, cy, rx, ry, color, light=1.35)
+    c.fill(body & (c.yy > cy + ry * 0.45), shade(color, 0.72))
+    c.px[(c.yy > 20 - lift) & body] = 0
+    c.outline(CHAR_OUTLINE)
+    shine = c.ellipse_mask(13 - rx * 0.45, cy - ry * 0.45, 1.9, 1.3)
+    c.fill(shine & body, (255, 255, 255))
+    ey = int(cy)
+    for ex in (14, 18):
+        c.rect(ex, ey - 1, ex + 1, ey + 2, (40, 24, 48))
+    c.dot(13, ey - 2, (40, 24, 48))
+    c.dot(19, ey - 2, (40, 24, 48))
+    return c
+
+
+def beetle(step):
+    c = Canvas(30, 20)
+    shell = (90, 120, 200)
+    t = step / ENEMY_FRAMES * 2 * math.pi
+    for i, x in enumerate((9, 14, 19)):
+        swing = math.sin(t + i * 2.1) * 2
+        thick_line(c, (x, 13), (x + swing, 18), 1.4, (40, 36, 52))
+    body = c.ball(14, 11, 9, 6, shell, light=1.4)
+    c.fill(body & (np.abs(c.xx - 13) < 0.6), shade(shell, 0.6))
+    c.fill(body & (c.yy > 13.5), shade(shell, 0.7))
+    c.ball(23, 12, 3.6, 3.2, (60, 56, 76), highlight=False)
+    thick_line(c, (25, 10), (28, 7 + math.sin(t) * 0.6), 1.0, (60, 56, 76))
+    c.outline(CHAR_OUTLINE)
+    c.dot(24, 11, (255, 230, 120))
+    for k in range(3):
+        c.dot(9 + k * 3, 8, shade(shell, 1.6))
+    return c
+
+
+def bat(step):
+    c = Canvas(30, 24)
+    fur = (120, 80, 150)
+    t = step / ENEMY_FRAMES * 2 * math.pi
+    flap = math.sin(t)
+    y = 12 - flap * 1.5
+    for side in (-1, 1):
+        tip_y = y - 7 * flap
+        wing = [(15, y), (15 + side * 13, tip_y), (15 + side * 11, y + 4), (15 + side * 7, y + 2), (15 + side * 4, y + 5)]
+        c.poly(wing, shade(fur, 0.8))
+        thick_line(c, (15, y), (15 + side * 13, tip_y), 1.0, shade(fur, 0.6))
+    c.ball(15, y + 1, 4.6, 4.4, fur, light=1.3)
+    c.poly([(12, y - 3), (13, y - 7), (14.5, y - 3)], fur)
+    c.poly([(15.5, y - 3), (17, y - 7), (18, y - 3)], fur)
+    c.outline(CHAR_OUTLINE)
+    c.dot(14, int(y), (255, 90, 90))
+    c.dot(17, int(y), (255, 90, 90))
+    c.dot(15, int(y) + 3, (255, 255, 255))
+    return c
+
+
+def scorpion(step):
+    c = Canvas(34, 24)
+    shell = (210, 120, 60)
+    t = step / ENEMY_FRAMES * 2 * math.pi
+    for i, x in enumerate((10, 14, 18, 22)):
+        swing = math.sin(t + i * 1.6) * 1.8
+        thick_line(c, (x, 17), (x + swing - 1, 22), 1.2, shade(shell, 0.55))
+    # The tail curls over the back and sways.
+    sway = math.sin(t) * 1.2
+    seg = [(9, 16), (5, 13), (4 + sway * 0.5, 8), (7 + sway, 4), (12 + sway, 3)]
+    for k, (x, y) in enumerate(seg):
+        c.ball(x, y, 2.6 - k * 0.25, 2.3 - k * 0.2, shell, light=1.3, highlight=False)
+    c.poly([(12 + sway, 1), (16 + sway, 3.5), (12.5 + sway, 5)], (60, 40, 40))
+    c.ball(17, 16, 7.5, 3.8, shell, light=1.3)
+    c.fill(c.ellipse_mask(17, 16, 7.5, 3.8) & (c.yy > 17.5), shade(shell, 0.7))
+    for side in (-1, 1):
+        claw = (28 + math.sin(t + side) * 0.8, 15 + side * 2.5)
+        thick_line(c, (23, 16), claw, 1.6, shell)
+        c.ball(claw[0] + 1, claw[1], 2.2, 1.6, shade(shell, 1.1), highlight=False)
+    c.outline(CHAR_OUTLINE)
+    c.dot(24, 14, (30, 20, 20))
+    c.dot(22, 14, (30, 20, 20))
+    return c
+
+
+def golem(step):
+    c = Canvas(30, 32)
+    stone = (150, 160, 190)
+    t = step / ENEMY_FRAMES * 2 * math.pi
+    stomp = math.sin(t)
+    for side, phase in ((-1, 0), (1, math.pi)):
+        lift = max(0.0, math.sin(t + phase)) * 2.5
+        c.rect(int(15 + side * 5 - 2.5), int(23 - lift), int(15 + side * 5 + 2.5), int(30 - lift), shade(stone, 0.78))
+    y = 15 - abs(stomp) * 0.8
+    body = c.ball(15, y, 9, 8.5, stone, light=1.2)
+    c.fill(body & (c.yy > y + 4), shade(stone, 0.75))
+    for k, (x, yy) in enumerate([(9, y - 3), (19, y + 2), (13, y + 5)]):
+        c.dot(int(x), int(yy), shade(stone, 0.55))
+        c.dot(int(x) + 1, int(yy), shade(stone, 0.55))
+    # Ice crystals on the back.
+    c.poly([(8, y - 6), (10, y - 13), (12, y - 6)], (170, 230, 255))
+    c.poly([(12, y - 7), (14.5, y - 15), (17, y - 7)], (200, 240, 255))
+    for side in (-1, 1):
+        arm_y = y + 2 + side * stomp * 1.5
+        c.ball(15 + side * 10, arm_y, 3.2, 4.6, shade(stone, 0.9))
+    c.outline(CHAR_OUTLINE)
+    c.rect(18, int(y) - 2, 20, int(y) - 1, (120, 230, 255))
+    c.rect(22, int(y) - 2, 24, int(y) - 1, (120, 230, 255))
+    return c
+
+
+def shroom(step):
+    c = Canvas(24, 26)
+    cap = (220, 70, 90)
+    t = step / ENEMY_FRAMES * 2 * math.pi
+    hop = max(0.0, math.sin(t)) * 3
+    for side, ph in ((-1, 0), (1, math.pi)):
+        fy = 24 - max(0.0, math.sin(t + ph)) * 1.5
+        thick_line(c, (12 + side * 2.5, 18 - hop), (12 + side * 3, fy), 1.8, (240, 220, 200))
+    c.ball(12, 16 - hop, 4.5, 4.5, (250, 236, 220), highlight=False)
+    body = c.ball(12, 10 - hop, 9, 6, cap, light=1.3)
+    c.fill(body & (c.yy > 12 - hop), shade(cap, 0.7))
+    c.outline(CHAR_OUTLINE)
+    for x, y in ((8, 7), (13, 5), (16, 9)):
+        c.rect(x, int(y - hop), x + 2, int(y - hop) + 2, (255, 250, 240))
+    c.dot(13, int(16 - hop), (40, 24, 48))
+    c.dot(16, int(16 - hop), (40, 24, 48))
+    return c
+
+
+ENEMY_ART = dict(slime=slime6, beetle=beetle, bat=bat, scorpion=scorpion, golem=golem, shroom=shroom)
+
+
+def backpack():
+    """The adventurer's leather backpack, used for the items button."""
+    c = Canvas(16, 18)
+    leather = (170, 110, 64)
+    c.ball(8, 10.5, 6.6, 6.6, leather, light=1.2)
+    c.rect(2, 9, 15, 16, leather)
+    c.rect(2, 13, 15, 16, shade(leather, 0.78))
+    c.poly([(3, 6), (13, 6), (14, 10), (2, 10)], shade(leather, 1.15))
+    c.rect(7, 8, 10, 12, (240, 196, 96))
+    c.rect(8, 9, 9, 11, (150, 100, 40))
+    c.rect(5, 2, 11, 4, shade(leather, 0.7))
+    c.rect(3, 11, 5, 16, shade(leather, 0.62))
+    c.rect(12, 11, 14, 16, shade(leather, 0.62))
+    return c.outline(CHAR_OUTLINE)
+
+
+def gear():
+    c = Canvas(16, 16)
+    metal = (200, 204, 220)
+    mask = c.ellipse_mask(8, 8, 5.5, 5.5)
+    ang = np.arctan2(c.yy - 8, c.xx - 8)
+    teeth = c.ellipse_mask(8, 8, 7.4, 7.4) & (np.cos(ang * 8) > 0.3)
+    c.fill(mask | teeth, metal)
+    c.fill((mask | teeth) & (c.xx + c.yy > 17), shade(metal, 0.75))
+    c.px[c.ellipse_mask(8, 8, 2.2, 2.2)] = 0
+    return c.outline(CHAR_OUTLINE)
 
 
 # MARK: - Resources
@@ -870,7 +1084,7 @@ def app_icon():
     art.alpha_composite(land.image())
     art.alpha_composite(oak(seed=4).image(), (8, 4))
     art.alpha_composite(rock((150, 146, 170), big=True, speck=ORE_SPECKS["diamond"], seed=8).image(), (78, 80))
-    hero = person_frame(2, ADVENTURER, attack=("sword", 2, 2)).image().resize((80, 80), Image.NEAREST)
+    hero = person_frame(2, ADVENTURER, attack=("sword", 2, 3)).image().resize((80, 80), Image.NEAREST)
     slash = slash_sheet().crop((1 * 80, 2 * 80, 2 * 80, 3 * 80)).resize((120, 120), Image.NEAREST)
     art.alpha_composite(hero, (22, 30))
     glow = Image.new("RGBA", art.size)
@@ -910,7 +1124,7 @@ def main():
     save(slash_sheet(), "slash.png")
     save(stall().image(), "stall.png")
     save(sheet([forge(s) for s in range(3)]), "forge.png")
-    save(sheet([person_frame(0, MERCHANT, idle=i) for i in range(2)]), "merchant.png")
+    save(sheet([person_frame(0, MERCHANT, idle=i) for i in range(4)]), "merchant.png")
     save(sheet([campfire(s) for s in range(3)]), "campfire.png")
     rows = Image.new("RGBA", (22 * 4, 18 * len(SLIME_COLORS)))
     for row, color in enumerate(SLIME_COLORS):
@@ -943,7 +1157,10 @@ def main():
         save((potion_icon() if name == "potion" else item_icon(name)).image(), f"item_{name}.png")
     save(heart(True).image(), "ui_heart.png")
     save(heart(False).image(), "ui_heart_empty.png")
-    save(bag().image(), "ui_bag.png")
+    save(backpack().image(), "ui_bag.png")
+    save(gear().image(), "ui_gear.png")
+    for name, art in ENEMY_ART.items():
+        save(sheet([art(s) for s in range(ENEMY_FRAMES)]), f"enemy_{name}.png")
     save(lock().image(), "ui_lock.png")
     shadow = Canvas(16, 6)
     shadow.px[shadow.ellipse_mask(8, 3, 7.6, 2.6)] = (40, 30, 80, 70)
@@ -951,14 +1168,18 @@ def main():
     app_icon()
 
     # Previews for eyeballing.
-    turn = Image.new("RGBA", (FRAME * 8, FRAME * 4), (124, 214, 96, 255))
+    turn = Image.new("RGBA", (FRAME * 8, FRAME * 7), (124, 214, 96, 255))
     for d in range(8):
         turn.alpha_composite(person_frame(d, ADVENTURER, idle=0).image(), (d * FRAME, 0))
-        turn.alpha_composite(person_frame(d, ADVENTURER, attack=("pickaxe", 0, 2)).image(), (d * FRAME, FRAME))
+        turn.alpha_composite(person_frame(d, ADVENTURER, attack=("pickaxe", 0, 3)).image(), (d * FRAME, FRAME))
         turn.alpha_composite(person_frame(d, dict(ADVENTURER, hair=(196, 84, 44)), idle=0, female=True).image(), (d * FRAME, 2 * FRAME))
-        turn.alpha_composite(person_frame(d, dict(ADVENTURER, hair=(196, 84, 44)), attack=("sword", 1, 2), female=True).image(), (d * FRAME, 3 * FRAME))
+        turn.alpha_composite(person_frame(d, dict(ADVENTURER, hair=(196, 84, 44)), attack=("sword", 1, 3), female=True).image(), (d * FRAME, 3 * FRAME))
+        turn.alpha_composite(person_frame(2, ADVENTURER, step=d).image(), (d * FRAME, 4 * FRAME))
+        turn.alpha_composite(person_frame(1, ADVENTURER, step=d).image(), (d * FRAME, 5 * FRAME))
+    for p in range(6):
+        turn.alpha_composite(person_frame(1, ADVENTURER, attack=("axe", 1, p)).image(), (p * FRAME, 6 * FRAME))
     turn.resize((turn.width * 4, turn.height * 4), Image.NEAREST).save("/tmp/hero_turn.png")
-    strip = Image.new("RGBA", (420, 130), (124, 214, 96, 255))
+    strip = Image.new("RGBA", (420, 134), (124, 214, 96, 255))
     x = 2
     for name in ("oak", "pine", "cherry", "palm", "snow_pine", "cactus"):
         img = resources[name].image()
@@ -972,6 +1193,13 @@ def main():
     for i, name in enumerate(ITEMS):
         strip.alpha_composite((potion_icon() if name == "potion" else item_icon(name)).image(), (2 + i * 14, 100))
     strip.alpha_composite(slash_sheet().crop((0, 0, 240, 80)), (180, 40))
+    x = 2
+    for name, art in ENEMY_ART.items():
+        img = art(1).image()
+        strip.alpha_composite(img, (240 + x, 100 - img.height + 28 if False else 96))
+        x += img.width + 2
+    strip.alpha_composite(backpack().image(), (2, 114))
+    strip.alpha_composite(gear().image(), (20, 114))
     strip.resize((strip.width * 3, strip.height * 3), Image.NEAREST).save("/tmp/things.png")
 
 
