@@ -269,6 +269,18 @@ final class GameScene: SKScene {
     override func didChangeSize(_ oldSize: CGSize) {
         guard isSetUp else { return }
         layout()
+        // A turn of the device can swallow the end of a drag: drop it and recentre on the hero.
+        releaseJoystick()
+        cameraNode.position = CGPoint(x: hero.position.x, y: hero.position.y + 12)
+    }
+
+    private func releaseJoystick() {
+        joystickTouch = nil
+        moveInput = .zero
+        for node in [joystickRing, joystickKnob] {
+            node.removeAllActions()
+            node.alpha = 0
+        }
     }
 
     private func layout() {
@@ -1357,6 +1369,9 @@ final class GameScene: SKScene {
     // MARK: - Touch controls (drag anywhere)
 
     override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent?) {
+        if let current = joystickTouch, current.phase == .ended || current.phase == .cancelled || !(event?.allTouches?.contains(current) ?? false) {
+            releaseJoystick()
+        }
         guard !isDown, joystickTouch == nil, let touch = touches.first else { return }
         let point = touch.location(in: cameraNode)
         joystickTouch = touch

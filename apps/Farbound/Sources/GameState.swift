@@ -53,7 +53,7 @@ final class GameState: ObservableObject {
 
     @Published var effectsMuted = SoundBank.shared.effectsMuted
     @Published var musicMuted = SoundBank.shared.musicMuted
-    @Published var landscape = Orientation.prefersLandscape
+    @Published var orientationMode = Orientation.mode
     /// A short line shown over the game for a moment, like a hint about a pickaxe that is too weak.
     @Published var toast: String?
 
@@ -116,9 +116,9 @@ final class GameState: ObservableObject {
         SoundBank.shared.play(.open, pitchJitter: 0)
     }
 
-    func toggleOrientation() {
-        landscape.toggle()
-        Orientation.apply(landscape: landscape)
+    func setOrientation(_ mode: OrientationMode) {
+        orientationMode = mode
+        Orientation.apply(mode)
         SoundBank.shared.play(.open, pitchJitter: 0)
     }
 

@@ -41,6 +41,7 @@ final class LandRenderer {
         var round = [Int32](repeating: 60, count: w * h)
         let centers = (0..<World.tileCount).map { World.center(of: $0) }
         let lakes = World.lakes
+        let rivers = World.rivers
         for y in 0..<h {
             for x in 0..<w {
                 let i = y * w + x
@@ -53,16 +54,12 @@ final class LandRenderer {
                         break
                     }
                 }
-                if tiles[i] >= 0, !lakes.isEmpty {
+                if tiles[i] >= 0, !lakes.isEmpty || !rivers.isEmpty {
                     // Shores wobble with the border noise.
                     let s = (((y + offset.y) & (t - 1)) * t + ((x + offset.x) & (t - 1))) * 4
                     let wobble = 1 + 0.16 * CGFloat(Int(blend[s]) - 128) / 40
-                    for lake in lakes where abs(point.x - lake.center.x) < lake.radius * 1.4 && abs(point.y - lake.center.y) < lake.radius * 1.4 {
-                        if hypot(point.x - lake.center.x, point.y - lake.center.y) < lake.radius * wobble {
-                            wet[i] = true
-                            break
-                        }
-                    }
+                    wet[i] = lakes.contains { $0.contains(point, wobble: wobble) }
+                        || rivers.contains { $0.contains(point, wobble: wobble) }
                 }
                 // How round the coast is here: 20-28 px, varying smoothly (in chamfer units of 1/3 px).
                 let wave = sin(Double(x) * 0.031 + 1.3) * cos(Double(y) * 0.027) + sin(Double(x + y) * 0.013)

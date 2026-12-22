@@ -12,7 +12,7 @@ struct FarboundApp: App {
     var body: some Scene {
         WindowGroup {
             RootView()
-                .onAppear { Orientation.apply(landscape: Orientation.prefersLandscape) }
+                .onAppear { Orientation.apply(Orientation.mode) }
         }
     }
 }
@@ -29,9 +29,30 @@ struct GameView: View {
     var body: some View {
         ZStack {
             PixelStyle.sky.ignoresSafeArea()
-            SpriteView(scene: session.scene, isPaused: state.panel != nil).ignoresSafeArea()
+            GameSpriteView(scene: session.scene, isPaused: state.panel != nil).ignoresSafeArea()
             HUDView(state: state)
         }
+    }
+}
+
+/// Hosts the scene in one SKView that lives as long as the game, so turning the device never swaps
+/// the view, loses the pause state or leaves a touch stuck.
+struct GameSpriteView: UIViewRepresentable {
+    let scene: SKScene
+    let isPaused: Bool
+
+    func makeUIView(context: Context) -> SKView {
+        let view = SKView()
+        view.ignoresSiblingOrder = true
+        view.isMultipleTouchEnabled = false
+        view.presentScene(scene)
+        return view
+    }
+
+    func updateUIView(_ view: SKView, context: Context) {
+        if view.scene !== scene { view.presentScene(scene) }
+        view.isPaused = isPaused
+        scene.isPaused = isPaused
     }
 }
 
@@ -340,7 +361,17 @@ struct OptionsPanel: View {
                         PixelButton(title: state.musicMuted ? "Music: Off" : "Music: On", width: 240, height: 38, size: 14, action: state.toggleMusic)
                     }
                 case .display:
-                    PixelButton(title: state.landscape ? "Screen: Landscape" : "Screen: Portrait", width: 240, height: 38, size: 14, action: state.toggleOrientation)
+                    VStack(spacing: 8) {
+                        PixelText("Screen", size: 13, color: Color(white: 0.85))
+                        HStack(spacing: 6) {
+                            ForEach(OrientationMode.allCases, id: \.self) { mode in
+                                PixelButton(title: mode.title, kind: state.orientationMode == mode ? .accent : .normal, width: 100, height: 34, size: 12) {
+                                    state.setOrientation(mode)
+                                }
+                            }
+                        }
+                        PixelText(state.orientationMode == .automatic ? "Turns with your device" : "Stays fixed", size: 10, color: Color(white: 0.7))
+                    }
                 case .game:
                     PixelButton(title: "Save & quit", kind: .danger, width: 240, height: 38, size: 14) {
                         state.panel = nil

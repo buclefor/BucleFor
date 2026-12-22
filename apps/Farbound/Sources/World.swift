@@ -512,10 +512,47 @@ struct LandTile {
     var enemyLevel: ClosedRange<Int> { (1 + tier)...(2 + tier) }
 }
 
-/// Water that stays water inside the tiles: ponds, lakes and bays.
+/// Water that stays water inside the tiles: ponds, lakes and bays. The shore is a circle bent by a few
+/// random waves, so every lake has its own irregular outline; a lake can spill over onto a neighbouring tile.
 struct Lake {
     let center: CGPoint
     let radius: CGFloat
+    /// (frequency, amplitude, phase) of the waves that bend the shore.
+    let waves: [(Int, CGFloat, CGFloat)]
+
+    /// Largest distance from the centre the shore can reach.
+    var reach: CGFloat { radius * (1 + waves.reduce(0) { $0 + $1.1 }) }
+
+    func contains(_ point: CGPoint, wobble: CGFloat) -> Bool {
+        let dx = point.x - center.x
+        let dy = point.y - center.y
+        guard abs(dx) < reach * 1.2, abs(dy) < reach * 1.2 else { return false }
+        let angle = atan2(dy, dx)
+        var r = radius
+        for wave in waves { r += radius * wave.1 * sin(CGFloat(wave.0) * angle + wave.2) }
+        return dx * dx + dy * dy < (r * wobble) * (r * wobble)
+    }
+}
+
+/// A stretch of river: water within `halfWidth` of the segment from a to b.
+struct RiverSegment {
+    let a: CGPoint
+    let b: CGPoint
+    let halfWidth: CGFloat
+
+    func contains(_ point: CGPoint, wobble: CGFloat) -> Bool {
+        let reach = halfWidth * 1.4
+        guard point.x > min(a.x, b.x) - reach, point.x < max(a.x, b.x) + reach,
+              point.y > min(a.y, b.y) - reach, point.y < max(a.y, b.y) + reach else { return false }
+        let ex = b.x - a.x
+        let ey = b.y - a.y
+        let length2 = max(ex * ex + ey * ey, 0.0001)
+        let t = max(0, min(1, ((point.x - a.x) * ex + (point.y - a.y) * ey) / length2))
+        let dx = point.x - (a.x + ex * t)
+        let dy = point.y - (a.y + ey * t)
+        let r = halfWidth * wobble
+        return dx * dx + dy * dy < r * r
+    }
 }
 
 /// A small, fast random generator that gives the same numbers for the same seed on every device.
@@ -592,6 +629,9 @@ enum World {
 
     static private(set) var tiles: [LandTile] = []
     static private(set) var lakes: [Lake] = []
+    static private(set) var rivers: [RiverSegment] = []
+    /// Nothing but land this close to home, so the camp, shop and forge stay dry.
+    static let dryRadius: CGFloat = 112
     /// Where this world samples the shared ground and border textures, so each seed looks different.
     static private(set) var textureOffset = (x: 0, y: 0)
 
@@ -690,29 +730,94 @@ enum World {
         }
         tiles = result
 
-        // Lakes inside tiles, bays along the outer coast, and maybe a pond at home away from the camp.
+        // Lakes are not on every tile: a few scattered anywhere, even across the border between two tiles,
+        // bays bite into the outer coast, and maybe a pond at home away from the camp.
         var water: [Lake] = []
-        for tile in 0..<tileCount {
+        func makeLake(at point: CGPoint, radius: CGFloat) -> Lake {
+            let count = random.int(2...4)
+            var waves: [(Int, CGFloat, CGFloat)] = []
+            for k in 0..<count {
+                waves.append((2 + k + random.int(0...1), random.range(0.06, 0.2) / CGFloat(k + 1).squareRoot(), random.range(0, 2 * .pi)))
+            }
+            return Lake(center: point, radius: radius, waves: waves)
+        }
+        func isDry(_ lake: Lake) -> Bool { hypot(lake.center.x, lake.center.y) - lake.reach * 1.15 > dryRadius }
+
+        if random.unit() < 0.35 {
+            let angle = random.range(0, 2 * .pi)
+            let lake = makeLake(at: CGPoint(x: cos(angle) * 150, y: sin(angle) * 135), radius: random.range(14, 22))
+            if isDry(lake) { water.append(lake) }
+        }
+        let lakeCount = random.int(2...6)
+        var attempts = 0
+        while water.filter({ hypot($0.center.x, $0.center.y) > 140 }).count < lakeCount && attempts < 60 {
+            attempts += 1
+            let tile = random.int(1...(tileCount - 1))
             let c = center(of: tile)
-            if tile == 0 {
-                if random.unit() < 0.5 {
-                    let angle = random.range(0, 2 * .pi)
-                    let d = random.range(118, 132)
-                    water.append(Lake(center: CGPoint(x: cos(angle) * d, y: sin(angle) * d * 0.8), radius: random.range(14, 20)))
-                }
-                continue
-            }
-            if random.unit() < 0.45 {
-                let angle = random.range(0, 2 * .pi)
-                let d = random.range(0, apothem * 0.5)
-                water.append(Lake(center: CGPoint(x: c.x + cos(angle) * d, y: c.y + sin(angle) * d), radius: random.range(18, 50)))
-            }
-            if ring(of: tile) == 2, random.unit() < 0.5 {
-                let outward = atan2(c.y, c.x) + random.range(-0.5, 0.5)
-                water.append(Lake(center: CGPoint(x: c.x + cos(outward) * radius * 0.95, y: c.y + sin(outward) * radius * 0.95),
+            let angle = random.range(0, 2 * .pi)
+            let d = random.range(0, apothem * 1.05)
+            let lake = makeLake(at: CGPoint(x: c.x + cos(angle) * d, y: c.y + sin(angle) * d), radius: random.range(20, 58))
+            // Keep lakes apart from each other and away from home.
+            guard isDry(lake), !water.contains(where: { hypot($0.center.x - lake.center.x, $0.center.y - lake.center.y) < $0.reach + lake.reach + 30 }) else { continue }
+            water.append(lake)
+        }
+        for tile in 0..<tileCount where ring(of: tile) == 2 && random.unit() < 0.35 {
+            let c = center(of: tile)
+            let outward = atan2(c.y, c.x) + random.range(-0.5, 0.5)
+            water.append(makeLake(at: CGPoint(x: c.x + cos(outward) * radius * 0.95, y: c.y + sin(outward) * radius * 0.95),
                                   radius: random.range(45, 80)))
+        }
+
+        // Rivers: maybe one or two, from a lake or a spring inland, winding out to the sea. Each tile a river
+        // crosses keeps a dry ford so no part of the land is ever cut off.
+        var segments: [RiverSegment] = []
+        let riverCount = random.unit() < 0.35 ? 0 : (random.unit() < 0.7 ? 1 : 2)
+        for _ in 0..<riverCount {
+            let inland = water.filter { hypot($0.center.x, $0.center.y) < 2.2 * spacing && hypot($0.center.x, $0.center.y) > 170 }
+            var point: CGPoint
+            if !inland.isEmpty && random.unit() < 0.6 {
+                point = inland[random.int(0...(inland.count - 1))].center
+            } else {
+                let angle = random.range(0, 2 * .pi)
+                let d = random.range(dryRadius + 60, spacing * 1.2)
+                point = CGPoint(x: cos(angle) * d, y: sin(angle) * d)
+            }
+            var heading = atan2(point.y, point.x) + random.range(-0.6, 0.6)
+            var path: [CGPoint] = [point]
+            while hypot(point.x, point.y) < 2.6 * spacing && path.count < 120 {
+                // Wander, but drift away from home so the river reaches the coast.
+                let outward = atan2(point.y, point.x)
+                var turn = random.range(-0.35, 0.35)
+                let off = (heading - outward).remainder(dividingBy: 2 * .pi)
+                turn -= off * 0.12
+                heading += turn
+                let next = CGPoint(x: point.x + cos(heading) * 14, y: point.y + sin(heading) * 14)
+                if hypot(next.x, next.y) < dryRadius + 30 { heading = outward; continue }
+                point = next
+                path.append(point)
+            }
+            guard path.count > 4 else { continue }
+            // One ford in the middle of each tile's stretch of river, wide enough to survive the rounding of the coast.
+            var fords = Set<Int>()
+            var runStart = 0
+            var runTile = tile(at: path[0])
+            for index in 1...path.count {
+                let current = index < path.count ? tile(at: path[index]) : nil
+                if index == path.count || current != runTile {
+                    if runTile != nil {
+                        let middle = (runStart + index - 1) / 2
+                        for k in (middle - 3)...(middle + 3) { fords.insert(k) }
+                    }
+                    runStart = index
+                    runTile = current
+                }
+            }
+            for index in 0..<(path.count - 1) where !fords.contains(index) {
+                let t = CGFloat(index) / CGFloat(path.count)
+                segments.append(RiverSegment(a: path[index], b: path[index + 1], halfWidth: 6 + 7 * t))
             }
         }
+        rivers = segments
         lakes = water
     }
 }
