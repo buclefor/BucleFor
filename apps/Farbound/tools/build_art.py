@@ -88,6 +88,15 @@ def save(image, name):
     image.save(os.path.join(OUT, name))
 
 
+def padded_sheet(frames, pad):
+    """Frames side by side, each with `pad` empty pixels all round so nothing touches its cell's edge."""
+    w, h = frames[0].w + pad * 2, frames[0].h + pad * 2
+    result = Image.new("RGBA", (w * len(frames), h))
+    for i, frame in enumerate(frames):
+        result.paste(frame.image(), (i * w + pad, pad))
+    return result
+
+
 def sheet(frames):
     width = sum(f.w for f in frames)
     result = Image.new("RGBA", (width, frames[0].h))
@@ -1160,7 +1169,7 @@ def main():
     save(backpack().image(), "ui_bag.png")
     save(gear().image(), "ui_gear.png")
     for name, art in ENEMY_ART.items():
-        save(sheet([art(s) for s in range(ENEMY_FRAMES)]), f"enemy_{name}.png")
+        save(padded_sheet([art(s) for s in range(ENEMY_FRAMES)], 4), f"enemy_{name}.png")
     save(lock().image(), "ui_lock.png")
     shadow = Canvas(16, 6)
     shadow.px[shadow.ellipse_mask(8, 3, 7.6, 2.6)] = (40, 30, 80, 70)
