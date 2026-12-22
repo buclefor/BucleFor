@@ -40,7 +40,7 @@ jobs:
 
   build:
     needs: list-apps
-    runs-on: macos-latest
+    runs-on: macos-15
     strategy:
       fail-fast: false
       # macOS runners are scarce at times; asking for one at a time gets them more reliably.
