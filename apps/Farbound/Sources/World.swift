@@ -352,21 +352,21 @@ enum EnemyKind: String, CaseIterable {
 
     var frameSize: CGSize {
         switch self {
-        case .slime: return CGSize(width: 26, height: 22)
-        case .beetle: return CGSize(width: 30, height: 20)
-        case .bat: return CGSize(width: 30, height: 24)
-        case .scorpion: return CGSize(width: 34, height: 24)
-        case .golem: return CGSize(width: 30, height: 32)
-        case .shroom: return CGSize(width: 24, height: 26)
+        case .slime: return CGSize(width: 34, height: 30)
+        case .beetle: return CGSize(width: 38, height: 28)
+        case .bat: return CGSize(width: 38, height: 32)
+        case .scorpion: return CGSize(width: 42, height: 32)
+        case .golem: return CGSize(width: 38, height: 40)
+        case .shroom: return CGSize(width: 32, height: 34)
         }
     }
 
-    /// Pixels from the bottom of the frame to the feet.
+    /// Pixels from the bottom of the frame to the feet (frames have 4 px of empty margin all round).
     var footOffset: CGFloat {
         switch self {
-        case .bat: return -6
-        case .golem: return 2
-        default: return 1.5
+        case .bat: return -2
+        case .golem: return 6
+        default: return 5.5
         }
     }
 

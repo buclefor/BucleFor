@@ -646,7 +646,7 @@ final class GameScene: SKScene {
         burst(at: center, color: enemy.kind.color, count: 5)
         popText(GameScene.format(damage), at: CGPoint(x: center.x, y: center.y + 10),
                 color: critical ? UIColor(red: 1, green: 0.85, blue: 0.2, alpha: 1) : .white, big: critical)
-        showHealthBar(on: enemy.node, height: enemy.kind.frameSize.height + 2, fraction: enemy.health / enemy.maxHealth)
+        showHealthBar(on: enemy.node, height: enemy.kind.frameSize.height - 6, fraction: enemy.health / enemy.maxHealth)
         guard enemy.health <= 0 else { return }
 
         SoundBank.shared.play(.poof)
@@ -1007,7 +1007,7 @@ final class GameScene: SKScene {
         shadow.setScale(kind.frameSize.width / 22)
         enemy.node.addChild(shadow)
         enemy.node.addChild(enemy.body)
-        enemy.label.position = CGPoint(x: 0, y: kind.frameSize.height + (kind == .bat ? 14 : 4))
+        enemy.label.position = CGPoint(x: 0, y: kind.frameSize.height - 4 + (kind == .bat ? 14 : 4))
         enemy.label.zPosition = 60
         enemy.node.addChild(enemy.label)
         colorLabel(of: enemy)
