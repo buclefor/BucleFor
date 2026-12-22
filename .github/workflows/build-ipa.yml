@@ -43,6 +43,8 @@ jobs:
     runs-on: macos-latest
     strategy:
       fail-fast: false
+      # macOS runners are scarce at times; asking for one at a time gets them more reliably.
+      max-parallel: 1
       matrix:
         app: ${{ fromJson(needs.list-apps.outputs.apps) }}
     defaults:
@@ -129,7 +131,8 @@ jobs:
           for app in $(echo "$APPS" | jq -r '.[]'); do
             if [ ! -f "dist/${app}.ipa" ]; then
               echo "No new build of ${app}; keeping the previous one"
-              gh release download --repo "$GITHUB_REPOSITORY" --pattern "${app}.ipa" --dir dist || true
+              # An app that never built yet has nothing to fall back on: stop rather than publish without it.
+              gh release download --repo "$GITHUB_REPOSITORY" --pattern "${app}.ipa" --dir dist || { echo "::error::${app} has no IPA to publish"; exit 1; }
             fi
           done
           ls dist/*.ipa
