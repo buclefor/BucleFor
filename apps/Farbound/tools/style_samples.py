@@ -255,3 +255,154 @@ def main():
 
 if __name__ == "__main__":
     main()
+
+
+# MARK: - Modern look at any resolution
+
+def modern(direction, look, colors, female, scale, **args):
+    """Free colour at any resolution: smooth light with dithering, ambient occlusion, a warm key light,
+    a cool rim light, coloured outlines, a soft see-through shadow and a glow on the blade."""
+    out, part, grey, tinted = compose(direction, look, colors, female, scale, **args)
+    solid = out[..., 3] == 255
+    h, w = solid.shape
+    yy, xx = np.mgrid[0:h, 0:w]
+    lit = ndimage.gaussian_filter(light(part, scale), 0.6 * scale)
+    paint = np.clip((grey - 0.5) / 0.6, 0, 1)
+    value = 0.62 * lit + 0.38 * paint
+    # Ambient occlusion: darker where a part tucks under another one.
+    occlusion = np.zeros_like(value)
+    for pid in np.unique(part):
+        if pid == 0:
+            continue
+        region = part == pid
+        border = ndimage.binary_dilation(region, iterations=max(1, int(scale))) & ~region & solid
+        near = ndimage.gaussian_filter(border.astype(float), 1.0 * scale)
+        occlusion[region] = near[region]
+    value = value - 0.35 * np.clip(occlusion * 2, 0, 1)
+    # Material textures so no surface is flat: woven cloth, grainy leather, streaky hair, soft skin.
+    rng = np.random.default_rng(direction * 7 + int(scale * 10))
+    def field(sy, sx):
+        f = ndimage.gaussian_filter(rng.random((h, w)), (sy, sx))
+        return (f - f.mean()) / (f.std() + 1e-6)
+    folds = field(1.4 * scale, 0.9 * scale)
+    grain = field(0.5 * scale + 0.2, 0.5 * scale + 0.2)
+    strands = field(2.2 * scale, 0.35 * scale + 0.15)
+    weave = ((xx // max(1, int(scale))) + (yy // max(1, int(scale)))) % 2 - 0.5
+    texture = np.zeros_like(value)
+    for slot in ("top", "bottom", "cape", "head"):
+        region = part == ID[slot]
+        texture[region] = 0.09 * folds[region] + 0.05 * weave[region] + 0.03 * grain[region]
+    for slot in ("shoes",):
+        region = (part == ID[slot]) | (part == ID["gear"] + FIXED)
+        texture[region] = 0.08 * grain[region] + 0.05 * folds[region]
+    for slot in ("hair", "face"):
+        region = part == ID[slot]
+        texture[region] = 0.13 * strands[region]
+    region = part == ID["body"]
+    texture[region] = 0.025 * folds[region]
+    value = value + texture
+    levels = {0.5: 5, 1.0: 8, 2.0: 14}.get(scale, 10)
+    value = value + BAYER[yy % 4, xx % 4] / levels * 0.8
+    value = np.clip(value, 0, 1)
+    result = np.zeros((h, w, 4), float)
+    darkest = {}
+    for pid in np.unique(part):
+        if pid == 0:
+            continue
+        region = (part == pid) & solid
+        slot = ORDER[(pid % FIXED) - 1]
+        v = np.round(value[region] * (levels - 1)) / (levels - 1)
+        if pid < FIXED and slot in colors:
+            rp = np.array(ramp(colors[slot], 32, 0.35), float)
+            idx = np.clip((v * 31).astype(int), 0, 31)
+            result[region, :3] = rp[idx]
+            darkest[pid] = tuple(int(c) for c in rp[2])
+        else:
+            pix = out[region][:, :3].astype(float)
+            result[region, :3] = np.clip(pix * (0.6 + 0.75 * v)[:, None], 0, 255)
+            darkest[pid] = tuple(int(c * 0.4) for c in pix.mean(axis=0))
+        result[region, 3] = 255
+    # Warm key light on edges facing the top left, cool rim light on the far side.
+    edge = solid & ~ndimage.binary_erosion(solid, iterations=max(1, int(scale // 1)))
+    left = np.zeros_like(solid)
+    left[:, 1:] = ~solid[:, :-1]
+    up = np.zeros_like(solid)
+    up[1:, :] = ~solid[:-1, :]
+    right = np.zeros_like(solid)
+    right[:, :-1] = ~solid[:, 1:]
+    key = edge & (left | up)
+    rim = edge & right & ~key
+    result[key, :3] = np.clip(result[key, :3] * 1.12 + np.array([26, 18, 4]), 0, 255)
+    result[rim, :3] = np.clip(result[rim, :3] * 0.85 + np.array([40, 70, 110]), 0, 255)
+    # Metal shines.
+    metal = solid & (part == ID["tool"] + FIXED)
+    shine = metal & (value > 0.7)
+    result[shine, :3] = np.clip(result[shine, :3] + 50, 0, 255)
+    # Coloured outline.
+    ring = ndimage.binary_dilation(solid, [[0, 1, 0], [1, 1, 1], [0, 1, 0]]) & ~solid
+    iy, ix = ndimage.distance_transform_edt(~solid, return_distances=False, return_indices=True)
+    for y, x in zip(*np.where(ring)):
+        col = darkest.get(part[iy[y, x], ix[y, x]], (34, 24, 38))
+        result[y, x] = (*col, 255)
+    # Glow around the blade, see-through.
+    if metal.any():
+        glow = ndimage.gaussian_filter(metal.astype(float), 1.6 * scale)
+        halo = (glow > 0.04) & ~solid & ~ring
+        alpha = np.clip(glow / glow.max() * 260, 0, 140)
+        result[halo, :3] = (255, 244, 200)
+        result[halo, 3] = alpha[halo]
+    image = Image.fromarray(result.astype(np.uint8), "RGBA")
+    # Soft shadow on the ground, under everything.
+    shadow = np.zeros((h, w, 4), np.uint8)
+    feet_y = h - 4.5 * scale
+    ell = (((xx - w / 2) / (8 * scale)) ** 2 + ((yy - feet_y) / (2.4 * scale)) ** 2) <= 1
+    falloff = np.clip(1 - (((xx - w / 2) / (8 * scale)) ** 2 + ((yy - feet_y) / (2.4 * scale)) ** 2), 0, 1)
+    shadow[ell] = (10, 20, 30, 0)
+    shadow[..., 3] = (np.sqrt(falloff) * 120 * ell).astype(np.uint8)
+    base = Image.fromarray(shadow, "RGBA")
+    base.alpha_composite(image)
+    return base
+
+
+def modern_sheet():
+    cast = [
+        (dict(face="classic", hair="short", head="hood", top="tunic", bottom="pants", shoes="boots", cape="cape"),
+         dict(body=(236, 186, 148), bottom=(84, 66, 58), shoes=(110, 70, 42), top=(176, 78, 58), cape=(52, 116, 98),
+              hair=(110, 64, 40), face=(110, 64, 40), head=(52, 116, 98)), False, "Wanderer"),
+        (dict(face="bright", hair="ponytail", head="none", top="vest", bottom="skirt", shoes="tallboots", cape="none"),
+         dict(body=(206, 148, 108), bottom=(60, 72, 140), shoes=(70, 50, 44), top=(150, 40, 60),
+              hair=(196, 84, 44), face=(196, 84, 44)), True, "Scout"),
+        (dict(face="scar", hair="spiky", head="none", top="armor", bottom="pants", shoes="boots", cape="scarf"),
+         dict(body=(160, 104, 70), bottom=(52, 50, 62), shoes=(46, 40, 44), top=(170, 180, 198), cape=(150, 40, 60),
+              hair=(44, 34, 38), face=(44, 34, 38)), False, "Knight"),
+        (dict(face="blush", hair="bun", head="circlet", top="sweater", bottom="longskirt", shoes="shoes", cape="cape"),
+         dict(body=(255, 222, 196), bottom=(110, 66, 150), shoes=(120, 50, 40), top=(222, 202, 160), cape=(52, 86, 160),
+              hair=(232, 196, 110), face=(232, 196, 110), head=(226, 170, 60)), True, "Mage"),
+        (dict(face="beard", hair="messy", head="hat", top="tshirt", bottom="shorts", shoes="sandals", cape="none"),
+         dict(body=(222, 168, 126), bottom=(128, 86, 52), shoes=(162, 122, 82), top=(60, 160, 180),
+              hair=(150, 96, 60), face=(150, 96, 60), head=(226, 170, 60)), False, "Islander"),
+    ]
+    resolutions = [(0.5, "8-BIT  (24 px)"), (1.0, "16-BIT  (48 px)"), (2.0, "32-BIT  (96 px)")]
+    cell = 192
+    poses = [(1, dict(idle=0)), (2, dict(attack=("sword", 2, 3)))]
+    width = 20 + len(cast) * len(poses) * cell + 20
+    height = 30 + len(resolutions) * (cell + 34)
+    sheet = Image.new("RGBA", (width, height), (22, 20, 30, 255))
+    draw = ImageDraw.Draw(sheet)
+    for i, (_, _, _, name) in enumerate(cast):
+        draw.text((20 + i * len(poses) * cell + cell - 20, 8), name.upper(), fill=(255, 230, 160))
+    for row, (scale, label) in enumerate(resolutions):
+        y = 30 + row * (cell + 34)
+        draw.text((20, y), label, fill=(200, 210, 255))
+        y += 14
+        native = int(48 * scale)
+        g = ground("32bit", native * len(cast) * len(poses), native)
+        bg = Image.fromarray(g, "RGB").resize((cell * len(cast) * len(poses), cell), Image.NEAREST)
+        sheet.paste(bg, (20, y))
+        col = 0
+        for look, colors, female, _ in cast:
+            for d, args in poses:
+                sprite = modern(d, look, colors, female, scale, **args).resize((cell, cell), Image.NEAREST)
+                sheet.alpha_composite(sprite, (20 + col * cell, y))
+                col += 1
+    sheet.save("/tmp/style_modern.png")
