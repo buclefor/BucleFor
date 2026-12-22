@@ -109,28 +109,80 @@ struct RootView: View {
 }
 
 /// The sea behind every menu.
+/// A pixel landscape at sunset (wide or tall art to suit the screen) with clouds drifting across.
 struct TitleBackground: View {
+    @State private var drift = false
+
     var body: some View {
-        LinearGradient(colors: [Color(red: 0.47, green: 0.82, blue: 0.98), Color(red: 0.24, green: 0.59, blue: 0.9)], startPoint: .top, endPoint: .bottom)
-            .ignoresSafeArea()
+        GeometryReader { geometry in
+            let wide = geometry.size.width > geometry.size.height
+            ZStack {
+                Color(red: 0.16, green: 0.2, blue: 0.47)
+                if let image = UIImage(named: wide ? "title_bg_wide" : "title_bg_tall") {
+                    Image(uiImage: image)
+                        .interpolation(.none)
+                        .resizable()
+                        .scaledToFill()
+                        .frame(width: geometry.size.width, height: geometry.size.height)
+                        .clipped()
+                }
+                if let cloud = UIImage(named: "title_cloud") {
+                    let unit = max(2, (max(geometry.size.width, geometry.size.height) / 384).rounded())
+                    ForEach(0..<3, id: \.self) { index in
+                        Image(uiImage: cloud)
+                            .interpolation(.none)
+                            .resizable()
+                            .frame(width: 48 * unit * (index == 1 ? 0.75 : 1), height: 18 * unit * (index == 1 ? 0.75 : 1))
+                            .opacity(index == 1 ? 0.7 : 0.9)
+                            .position(x: drift ? geometry.size.width + 120 : [-120, geometry.size.width * 0.3, geometry.size.width * 0.65][index],
+                                      y: geometry.size.height * [0.12, 0.3, 0.2][index])
+                            .animation(.linear(duration: [70, 95, 120][index]).repeatForever(autoreverses: false), value: drift)
+                    }
+                }
+            }
+            .frame(width: geometry.size.width, height: geometry.size.height)
+            .onAppear { drift = true }
+        }
+        .ignoresSafeArea()
+    }
+}
+
+/// The game's logo: gold letters over a sword, scaled by whole pixels so it stays crisp.
+struct TitleLogo: View {
+    let maxWidth: CGFloat
+    let maxHeight: CGFloat
+    @State private var bob = false
+
+    var body: some View {
+        if let logo = UIImage(named: "title_logo") {
+            let scale = max(1, floor(min(maxWidth / logo.size.width, maxHeight / logo.size.height)))
+            Image(uiImage: logo)
+                .interpolation(.none)
+                .resizable()
+                .frame(width: logo.size.width * scale, height: logo.size.height * scale)
+                .offset(y: bob ? -scale * 2 : 0)
+                .animation(.easeInOut(duration: 1.6).repeatForever(autoreverses: true), value: bob)
+                .onAppear { bob = true }
+        } else {
+            PixelText("Farbound", size: 54, color: .white)
+        }
     }
 }
 
 struct TitleView: View {
     @ObservedObject var model: AppModel
+    @State private var showOptions = false
 
     var body: some View {
         GeometryReader { geometry in
+        let wide = geometry.size.width > geometry.size.height
         ZStack {
             TitleBackground()
-            AdaptiveStack(wide: geometry.size.width > geometry.size.height, spacing: 40) {
-                if let image = HeroArt.preview(Appearance(), direction: 1) {
-                    Image(uiImage: image).interpolation(.none).resizable().frame(width: 160, height: 160)
-                }
-                VStack(spacing: 14) {
-                    PixelText("Farbound", size: 54, color: .white)
-                    PixelText("Islands beyond the sea", size: 15, color: Color(white: 0.95))
-                        .padding(.bottom, 12)
+            VStack(spacing: wide ? 10 : 18) {
+                Spacer(minLength: 8)
+                TitleLogo(maxWidth: geometry.size.width * 0.92, maxHeight: geometry.size.height * (wide ? 0.38 : 0.2))
+                Spacer(minLength: 8)
+                VStack(spacing: 10) {
                     PixelButton(title: "New Game", kind: .accent, width: 240, height: 42, size: 18) {
                         SoundBank.shared.play(.open, pitchJitter: 0)
                         model.screen = .newGame
@@ -143,10 +195,68 @@ struct TitleView: View {
                         SoundBank.shared.play(.open, pitchJitter: 0)
                         model.screen = .saves
                     }
+                    PixelButton(title: "Options", width: 240, height: 42, size: 18) {
+                        SoundBank.shared.play(.open, pitchJitter: 0)
+                        showOptions = true
+                    }
                 }
+                Spacer(minLength: 12)
+            }
+            .padding(.vertical, 12)
+            if showOptions {
+                TitleOptionsPanel(isShown: $showOptions)
+                    .transition(.scale(scale: 0.94).combined(with: .opacity))
             }
         }
+        .animation(.spring(response: 0.25, dampingFraction: 0.8), value: showOptions)
         .frame(width: geometry.size.width, height: geometry.size.height)
+        }
+    }
+}
+
+/// Sound, music and screen settings, reachable from the title screen.
+struct TitleOptionsPanel: View {
+    @Binding var isShown: Bool
+    @State private var effectsMuted = SoundBank.shared.effectsMuted
+    @State private var musicMuted = SoundBank.shared.musicMuted
+    @State private var mode = Orientation.mode
+
+    var body: some View {
+        GeometryReader { geometry in
+            ZStack {
+                Color.black.opacity(0.45).ignoresSafeArea().onTapGesture { isShown = false }
+                VStack(spacing: 12) {
+                    HStack {
+                        PixelText("Options", size: 20)
+                        Spacer()
+                        PixelButton(title: "X", width: 38, height: 34) { isShown = false }
+                    }
+                    PixelButton(title: effectsMuted ? "Sounds: Off" : "Sounds: On", width: 240, height: 38, size: 14) {
+                        SoundBank.shared.effectsMuted.toggle()
+                        effectsMuted = SoundBank.shared.effectsMuted
+                        SoundBank.shared.play(.open, pitchJitter: 0)
+                    }
+                    PixelButton(title: musicMuted ? "Music: Off" : "Music: On", width: 240, height: 38, size: 14) {
+                        SoundBank.shared.musicMuted.toggle()
+                        musicMuted = SoundBank.shared.musicMuted
+                        SoundBank.shared.play(.open, pitchJitter: 0)
+                    }
+                    PixelText("Screen", size: 13, color: Color(white: 0.85))
+                    HStack(spacing: 6) {
+                        ForEach(OrientationMode.allCases, id: \.self) { item in
+                            PixelButton(title: item.title, kind: mode == item ? .accent : .normal, width: 100, height: 34, size: 12) {
+                                mode = item
+                                Orientation.apply(item)
+                                SoundBank.shared.play(.open, pitchJitter: 0)
+                            }
+                        }
+                    }
+                }
+                .padding(16)
+                .frame(width: min(geometry.size.width - 24, 380))
+                .background(Bevel.panel)
+            }
+            .frame(width: geometry.size.width, height: geometry.size.height)
         }
     }
 }
