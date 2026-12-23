@@ -14,7 +14,7 @@ RES = os.path.join(HERE, "..", "Resources")
 # Sheet name prefix -> (frame width, frame height). Sheets not listed are checked as one image.
 SHEETS = {
     "enemy_slime": (34, 30), "enemy_beetle": (38, 28), "enemy_bat": (38, 32), "enemy_scorpion": (42, 32),
-    "enemy_golem": (38, 40), "enemy_shroom": (32, 34), "hero_": (64, 64), "merchant": (44, 60),
+    "enemy_golem": (38, 40), "enemy_shroom": (32, 34), "hero_": (64, 64), "merchant": (64, 64),
     "slash": (96, 96), "campfire": None, "forge": None,
 }
 

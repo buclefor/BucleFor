@@ -226,13 +226,13 @@ final class GameScene: SKScene {
         stall.zPosition = depth(shopPosition.y)
         world.addChild(stall)
         // The merchant stands beside the stall, in front of it, so the awning never hides them.
-        // 44 x 60 frames with the soles 5 pixels above the bottom (tools/build_creatures.py).
-        let merchantFrames = Art.frames("merchant", frameWidth: 44, frameHeight: 60)
+        // The hero's own sprites in other colours, so it shares the hero's frames (tools/build_hero_sheet.py).
+        let merchantFrames = Art.frames("merchant", frameWidth: CGFloat(HeroArt.frameWidth), frameHeight: CGFloat(HeroArt.frameHeight))
         let merchant = SKSpriteNode(texture: merchantFrames.first)
-        merchant.anchorPoint = CGPoint(x: 0.5, y: 5.0 / 60)
+        merchant.anchorPoint = CGPoint(x: 0.5, y: CGFloat(HeroArt.footRow) / CGFloat(HeroArt.frameHeight))
         merchant.position = CGPoint(x: shopPosition.x + 34, y: shopPosition.y - 6)
         merchant.zPosition = depth(merchant.position.y)
-        merchant.run(.repeatForever(.animate(with: merchantFrames, timePerFrame: 0.3)))
+        merchant.run(.repeatForever(.animate(with: merchantFrames, timePerFrame: 0.4)))
         world.addChild(merchant)
 
         let forge = SKSpriteNode(texture: Art.frames("forge", frameWidth: 50, frameHeight: 44)[0])

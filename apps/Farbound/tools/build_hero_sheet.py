@@ -287,6 +287,25 @@ def main():
     Image.fromarray(attack).save(os.path.join(OUT, "hero_attack.png"))
     Image.fromarray(mask_of(walk)).save(os.path.join(OUT, "hero_walk_mask.png"))
     Image.fromarray(mask_of(attack)).save(os.path.join(OUT, "hero_attack_mask.png"))
+    Image.fromarray(merchant(walk)).save(os.path.join(OUT, "merchant.png"))
+
+
+# The merchant is the same traveller in other colours: grey hair, a plum tunic, a gold cape, brown trousers.
+MERCHANT = {GROUPS["hair"]: (150, 150, 160), GROUPS["tunic"]: (80, 45, 120), GROUPS["cape"]: (160, 120, 30),
+            GROUPS["pants"]: (80, 56, 40), GROUPS["skin"]: (215, 152, 102)}
+ORIGINAL = {GROUPS["hair"]: (153, 62, 32), GROUPS["tunic"]: (32, 102, 102), GROUPS["cape"]: (132, 32, 37),
+            GROUPS["pants"]: (40, 62, 82), GROUPS["skin"]: (244, 182, 99)}
+
+
+def merchant(walk):
+    """Four breathing frames facing the viewer, recoloured the way the game recolours the hero."""
+    frames = walk[:FH, :IDLE * FW].copy()
+    groups = mask_of(frames)[..., 0]
+    out = frames.astype(float)
+    for g, color in MERCHANT.items():
+        m = (groups == g) & (frames[..., 3] > 0)
+        out[m, :3] = np.clip(out[m, :3] * np.array(color) / np.array(ORIGINAL[g]), 0, 255)
+    return out.astype(np.uint8)
 
 
 def preview(walk, attack):

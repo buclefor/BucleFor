@@ -317,7 +317,7 @@ def main():
         return
     for name in ENEMIES:
         enemy_sheet(name).save(os.path.join(OUT, f"enemy_{name}.png"))
-    merchant_sheet().save(os.path.join(OUT, "merchant.png"))
+    # The merchant now comes from tools/build_hero_sheet.py (the hero's own sprites in other colours).
 
 
 if __name__ == "__main__":
