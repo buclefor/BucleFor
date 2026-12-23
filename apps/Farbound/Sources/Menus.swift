@@ -429,6 +429,7 @@ struct NewGameView: View {
                             PixelText("The same seed always makes the same map.", size: 10, color: PixelStyle.ink, shadow: false)
                         }
                         .padding(.vertical, 4)
+                        .padding(.horizontal, 6)
                     }
                     // Three buttons in a row when there is room, Random look above the other two when upright.
                     let narrow = geometry.size.width < 470

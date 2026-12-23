@@ -96,6 +96,13 @@ class Layer:
         k = PROFILE["scale"]
         return FW / 2 + (x - RIG_W / 2) * k, PROFILE["ground"] + (y - RIG_GROUND) * k, d
 
+    def head_center(self):
+        mode = self.head_mode
+        self.head_mode = True
+        point = self.p(self.head_point)
+        self.head_mode = mode
+        return point
+
     def u(self, r):
         """A length in pixels at this scale."""
         return r * PROFILE["scale"] * (PROFILE["head"] if self.head_mode else 1)
@@ -212,7 +219,7 @@ def draw_body(L, j, female, show_feet=True):
 
     def head_fn():
         k = L.mat()
-        hx, hy, hd = L.p(head)
+        hx, hy, hd = L.head_center()
         R = L.u(HEAD_R)
         L.s.ellipse(k, (hx - R * 0.86, hy - R, hx + R * 0.86, hy + R * 1.04))
         jaw = L.p(head + v(0, -6.6, 2.2))
@@ -235,13 +242,19 @@ def draw_body(L, j, female, show_feet=True):
 
 # MARK: - Face
 
+def inside_face(L, hx, x, margin):
+    """Keeps a face pixel inside the head's outline, so in profile eyes and mouth never float past the cheek."""
+    half = L.u(HEAD_R) * 0.86 - margin
+    return hx + max(-half, min(half, x - hx))
+
+
 def draw_face(L, j, style, female):
     view = L.view
     head = j["head"]
     toward = view.f[1]
     if toward < -0.3:
         return
-    hx, hy, hd = L.p(head)
+    hx, hy, hd = L.head_center()
     d = depth_of(view, head) + 0.8
     brow = L.mat(steps=3)
     eye_y = {"bright": 0.0, "narrow": -0.4, "sleepy": -0.2}.get(style, -0.4)
@@ -250,6 +263,7 @@ def draw_face(L, j, style, female):
         for sx in (-1, 1):
             eye = head + v(sx * 2.9, eye_y, HEAD_R * 0.86)
             ex, ey, ed = L.p(eye)
+            ex = inside_face(L, hx, ex, 1.6)
             if ed < hd + 1.0:
                 continue
             x, y = int(round(ex - 0.5)), int(round(ey - 0.5))
@@ -282,6 +296,7 @@ def draw_face(L, j, style, female):
             if style == "scar" and sx > 0:
                 L.s.color((180, 90, 90), [(x + 1, y - 3), (x + 1, y - 1), (x, y + 2), (x + 1, y + 3)])
         mouth = L.p(head + v(0, -5.0, HEAD_R * 0.86))
+        mouth = (inside_face(L, hx, mouth[0], 1.8), mouth[1], mouth[2])
         if mouth[2] > hd + 1:
             mx, my = int(round(mouth[0] - 0.5)), int(round(mouth[1] - 0.5))
             L.s.color((150, 70, 70) if female else (120, 66, 62), [(mx, my), (mx + 1, my)] if toward > 0.6 else [(mx, my)])
@@ -326,7 +341,7 @@ def hair_blobs(style):
 def draw_hair(L, j, style):
     view = L.view
     head = j["head"]
-    hx, hy, hd = L.p(head)
+    hx, hy, hd = L.head_center()
     s = L.s
     blobs = hair_blobs(style)
     if not blobs:
@@ -376,7 +391,7 @@ def draw_hair(L, j, style):
 def draw_head_wear(L, j, style):
     view = L.view
     head = j["head"]
-    hx, hy, hd = L.p(head)
+    hx, hy, hd = L.head_center()
     d = depth_of(view, head) + 0.8
     if style == "none":
         return
@@ -440,6 +455,7 @@ def draw_head_wear(L, j, style):
                     pts.append((int(round(x)), int(round(y))))
             L.s.color((236, 190, 80), pts)
             gem = L.p(head + v(0, 3.4, HEAD_R))
+            gem = (inside_face(L, hx, gem[0], 1.0), gem[1], gem[2])
             if gem[2] > hd:
                 L.s.color((90, 200, 240), [(int(gem[0]), int(gem[1]))])
         L.at(d + 1.2, circlet, head=True)
