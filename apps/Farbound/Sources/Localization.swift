@@ -14,6 +14,8 @@ enum Loc {
         for rule in rules {
             if let result = rule.apply(text) { return result }
         }
+        let parts = text.split(separator: " ").map(String.init)
+        if parts.count == 2, let place = placeName(parts[0], parts[1]) { return place }
         return text
     }
 
@@ -60,7 +62,7 @@ enum Loc {
         "Sounds: On": "Efectos: sí", "Sounds: Off": "Efectos: no", "Music: On": "Música: sí", "Music: Off": "Música: no",
         "Auto": "Auto", "Landscape": "Horizontal", "Portrait": "Vertical",
         "Turns with your device": "Gira con el móvil", "Stays fixed": "Se queda fija",
-        "Debug tab unlocked": "Pestaña de depuración activada",
+        "Debug tab shown": "Depurar visible", "Screen turning": "Giro de pantalla",
         // Debug.
         "Player": "Jugador", "Items": "Objetos", "World": "Mundo", "Enemies": "Enemigos", "Amount": "Cantidad",
         "Full health": "Vida completa", "Go home": "Volver a casa", "Reset level & tools": "Reiniciar nivel y útiles",
@@ -68,6 +70,39 @@ enum Loc {
         "Fast walk: Off": "Andar rápido: no", "50 of every item": "50 de cada objeto", "Unlock all islands": "Abrir todas las islas",
         "Defeat all enemies": "Derrotar enemigos", "Ring": "Anillo", "Tier": "Nivel de isla",
     ]
+
+    // MARK: Island names
+
+    /// Place nouns with their gender (true = feminine) and plural.
+    private static let places: [String: (String, Bool, Bool)] = [
+        "Meadow": ("Pradera", true, false), "Fields": ("Campos", false, true), "Downs": ("Lomas", true, true),
+        "Green": ("Prado", false, false), "Pasture": ("Dehesa", true, false), "Woods": ("Bosques", false, true),
+        "Pines": ("Pinos", false, true), "Thicket": ("Espesura", true, false), "Forest": ("Selva", true, false),
+        "Timberland": ("Arboleda", true, false), "Grove": ("Soto", false, false), "Gardens": ("Jardines", false, true),
+        "Petals": ("Pétalos", false, true), "Orchard": ("Huerto", false, false), "Bloom": ("Floresta", true, false),
+        "Dunes": ("Dunas", true, true), "Sands": ("Arenas", true, true), "Mesa": ("Meseta", true, false),
+        "Flats": ("Llanos", false, true), "Oasis": ("Oasis", false, false), "Peaks": ("Cumbres", true, true),
+        "Tundra": ("Tundra", true, false), "Frost": ("Escarcha", true, false), "Glacier": ("Glaciar", false, false),
+        "Snowfield": ("Nevero", false, false),
+    ]
+    /// Adjectives: masculine and feminine forms (plural adds s or es).
+    private static let adjectives: [String: (String, String)] = [
+        "Sunny": ("Soleado", "Soleada"), "Misty": ("Brumoso", "Brumosa"), "Quiet": ("Callado", "Callada"),
+        "Golden": ("Dorado", "Dorada"), "Old": ("Viejo", "Vieja"), "Windy": ("Ventoso", "Ventosa"),
+        "Silver": ("Plateado", "Plateada"), "Hidden": ("Oculto", "Oculta"), "Amber": ("Ambarino", "Ambarina"),
+        "Far": ("Lejano", "Lejana"), "Lonely": ("Solitario", "Solitaria"), "Bright": ("Radiante", "Radiante"),
+        "Shady": ("Umbrío", "Umbría"), "Crystal": ("Cristalino", "Cristalina"), "Red": ("Rojo", "Roja"),
+        "Wild": ("Salvaje", "Salvaje"), "Hollow": ("Hundido", "Hundida"), "Echo": ("Resonante", "Resonante"),
+        "Mossy": ("Musgoso", "Musgosa"), "Copper": ("Cobrizo", "Cobriza"), "Whisper": ("Susurrante", "Susurrante"),
+        "Ember": ("Ardiente", "Ardiente"), "Azure": ("Azulado", "Azulada"), "Rusty": ("Oxidado", "Oxidada"),
+    ]
+
+    private static func placeName(_ adjective: String, _ noun: String) -> String? {
+        guard let place = places[noun], let forms = adjectives[adjective] else { return nil }
+        var word = place.1 ? forms.1 : forms.0
+        if place.2 { word += "aeiouáéíóú".contains(word.last!) ? "s" : "es" }
+        return "\(place.0) \(word)"
+    }
 
     // MARK: Texts with numbers or names in them
 
@@ -92,6 +127,9 @@ enum Loc {
     }
 
     private static let rules: [Rule] = [
+        Rule(#"Home Meadow"#) { _ in "Pradera del Hogar" },
+        Rule(#"(#\d+) Unknown land"#) { "\($0[1]) Tierra desconocida" },
+        Rule(#"(#\d+) (.+)"#) { "\($0[1]) \(tr($0[2]))" },
         Rule(#"You have (\d+)  -  (\d+) for (\d+)c"#) { "Tienes \($0[1])  -  \($0[2]) por \($0[3])m" },
         Rule(#"Sell (\d+) \+(\d+)"#) { "Vender \($0[1]) +\($0[2])" },
         Rule(#"All (\d+) \+(\d+)"#) { "Todo \($0[1]) +\($0[2])" },
@@ -104,7 +142,6 @@ enum Loc {
         Rule(#"Level (\d+)"#) { "Nivel \($0[1])" },
         Rule(#"Lv ?(\d+)"#) { "Nv \($0[1])" },
         Rule(#"(.+) needs a level (\d+) pickaxe"#) { "\(tr($0[1])) necesita un pico de nivel \($0[2])" },
-        Rule(#"(#\d+) Unknown land"#) { "\($0[1]) Tierra desconocida" },
         Rule(#"(.+)'s journey"#) { "El viaje de \($0[1])" },
         Rule(#"(.+)  -  seed (.+)  -  (\d+) of (\d+) islands"#) { "\($0[1])  -  semilla \($0[2])  -  \($0[3]) de \($0[4]) islas" },
         Rule(#"Delete "(.+)"\? This cannot be undone\."#) { "¿Borrar \"\($0[1])\"? No se puede deshacer." },

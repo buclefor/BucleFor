@@ -224,23 +224,23 @@ struct UnlockCard: View {
     var body: some View {
         let affordable = state.canAfford(offer.price)
         let strong = state.level >= offer.level
-        HStack(spacing: 14) {
-            PixelImage(name: "ui_lock", height: 30)
+        HStack(spacing: 10) {
+            PixelImage(name: "ui_lock", height: 26)
             VStack(alignment: .leading, spacing: 6) {
                 // What lies beyond stays a surprise until it is bought.
-                PixelText("\(World.code(of: offer.tile)) Unknown land", size: 15)
+                PixelText("\(World.code(of: offer.tile)) Unknown land", size: 13)
                 HStack(spacing: 8) {
                     PixelText("Lv \(offer.level)", size: 13, color: strong ? PixelStyle.ink : PixelStyle.warn)
                     PixelImage(name: ItemKind.coin.textureName, height: 14)
                     PixelText("\(offer.price)", size: 13, color: affordable ? PixelStyle.ink : PixelStyle.warn)
                 }
             }
-            PixelButton(title: "Unlock", kind: .accent, enabled: affordable && strong, height: 38) {
+            PixelButton(title: "Unlock", kind: .accent, enabled: affordable && strong, height: 36, size: 13) {
                 state.requestUnlock()
             }
         }
-        .padding(.leading, 16)
-        .padding(.trailing, 10)
+        .padding(.leading, 12)
+        .padding(.trailing, 8)
         .padding(.vertical, 10)
         .background(Bevel.panel)
     }
@@ -292,7 +292,7 @@ struct PanelFrame<Content: View>: View {
                         PixelButton(title: "X", width: 38, height: 34, action: state.closePanel)
                     }
                     ScrollView(showsIndicators: false) {
-                        content.frame(maxWidth: .infinity)
+                        content.frame(width: min(geometry.size.width - 24, 560) - 32)
                     }
                 }
                 .padding(16)
@@ -356,12 +356,12 @@ enum OptionsTab: String, CaseIterable {
     case debug = "Debug"
 }
 
-/// Options split into tabs. Tapping the title five times reveals the Debug tab for good.
+/// Options split into tabs. Tapping the title five times reveals the Debug tab until the panel closes.
 struct OptionsPanel: View {
     @ObservedObject var state: GameState
     @State private var tab: OptionsTab = .audio
     @State private var taps = 0
-    @AppStorage("debugUnlocked") private var debugUnlocked = false
+    @State private var debugUnlocked = false
 
     private var tabs: [OptionsTab] {
         OptionsTab.allCases.filter { $0 != .debug || debugUnlocked }
@@ -371,9 +371,9 @@ struct OptionsPanel: View {
         PanelFrame(title: "Options", state: state, onTitleTap: titleTapped) {
             VStack(spacing: 12) {
                 ScrollView(.horizontal, showsIndicators: false) {
-                    HStack(spacing: 6) {
+                    HStack(spacing: 5) {
                         ForEach(tabs, id: \.self) { item in
-                            PixelButton(title: item.rawValue, kind: item == tab ? .accent : .normal, width: 74, height: 32, size: 11) {
+                            PixelButton(title: item.rawValue, kind: item == tab ? .accent : .normal, width: 70, height: 32, size: 11) {
                                 tab = item
                             }
                         }
@@ -417,7 +417,7 @@ struct OptionsPanel: View {
         taps = 0
         if !debugUnlocked {
             debugUnlocked = true
-            state.show("Debug tab unlocked")
+            state.show("Debug tab shown")
         }
         tab = .debug
     }
@@ -434,6 +434,7 @@ enum DebugSection: String, CaseIterable {
 /// Hidden tools to try everything quickly, with amounts you can pick to test in-between states.
 struct DebugTools: View {
     @ObservedObject var state: GameState
+    @ObservedObject private var rotation = RotationReport.shared
     @State private var section: DebugSection = .player
     @State private var targetLevel = 5
     @State private var experienceAmount = 50
@@ -450,7 +451,7 @@ struct DebugTools: View {
         VStack(spacing: 10) {
             HStack(spacing: 4) {
                 ForEach(DebugSection.allCases, id: \.self) { item in
-                    PixelButton(title: item.rawValue, kind: item == section ? .accent : .normal, width: 70, height: 28, size: 10) {
+                    PixelButton(title: item.rawValue, kind: item == section ? .accent : .normal, width: 68, height: 28, size: 10) {
                         section = item
                     }
                 }
@@ -476,13 +477,13 @@ struct DebugTools: View {
             debugButton("Set level \(targetLevel)") { state.debugSetLevel(targetLevel) }
             DebugStepper(label: "XP", value: $experienceAmount, range: 10...5000, steps: [10, 100])
             debugButton("Give \(experienceAmount) XP") { state.debugAddExperience(experienceAmount) }
-            HStack(spacing: 8) {
-                debugButton("Full health") { state.debugHeal() }
-                debugButton(state.godMode ? "God mode: On" : "God mode: Off") { state.godMode.toggle() }
+            HStack(spacing: 6) {
+                debugButton("Full health", half: true) { state.debugHeal() }
+                debugButton(state.godMode ? "God mode: On" : "God mode: Off", half: true) { state.godMode.toggle() }
             }
-            HStack(spacing: 8) {
-                debugButton(state.fastWalk ? "Fast walk: On" : "Fast walk: Off") { state.fastWalk.toggle() }
-                debugButton("Go home") { state.onDebug?(.teleportHome) }
+            HStack(spacing: 6) {
+                debugButton(state.fastWalk ? "Fast walk: On" : "Fast walk: Off", half: true) { state.fastWalk.toggle() }
+                debugButton("Go home", half: true) { state.onDebug?(.teleportHome) }
             }
             debugButton("Reset level & tools", kind: .danger) { state.debugReset() }
         }
@@ -496,8 +497,8 @@ struct DebugTools: View {
             HStack(spacing: 8) {
                 PixelButton(title: "<", width: 34, height: 30, size: 13) { itemIndex = (itemIndex + items.count - 1) % items.count }
                 PixelImage(name: item.textureName, height: 24)
-                PixelText("\(item.title) (\(state.count(item)))", size: 12)
-                    .frame(minWidth: 130)
+                PixelText("\(item.title) (\(state.count(item)))", size: 11)
+                    .frame(width: 140)
                 PixelButton(title: ">", width: 34, height: 30, size: 13) { itemIndex = (itemIndex + 1) % items.count }
             }
             DebugStepper(label: "Amount", value: $itemAmount, range: 1...999, steps: [1, 10])
@@ -506,9 +507,9 @@ struct DebugTools: View {
             ForEach(Tool.allCases, id: \.self) { tool in
                 HStack(spacing: 6) {
                     PixelImage(name: tool.textureName(level: state.level(of: tool)), height: 22)
-                    PixelText(tool.rawValue.capitalized, size: 12).frame(width: 64, alignment: .leading)
+                    PixelText(tool.rawValue.capitalized, size: 11).frame(width: 60, alignment: .leading)
                     ForEach(1...Tool.maxLevel, id: \.self) { toolLevel in
-                        PixelButton(title: "Lv\(toolLevel)", kind: state.level(of: tool) == toolLevel ? .accent : .normal, width: 50, height: 28, size: 11) {
+                        PixelButton(title: "Lv\(toolLevel)", kind: state.level(of: tool) == toolLevel ? .accent : .normal, width: 46, height: 28, size: 11) {
                             state.debugSetTool(tool, level: toolLevel)
                         }
                     }
@@ -526,6 +527,12 @@ struct DebugTools: View {
             debugButton("Unlock up to tier \(tier)") { state.onDebug?(.unlockTier(tier)) }
             PixelText("Tier \(tier) islands need level \(1 + tier)", size: 10, color: Color(white: 0.75))
             debugButton("Unlock all islands") { state.onDebug?(.unlockAll) }
+            PixelText("Screen turning", size: 12, color: Color(white: 0.85))
+            VStack(alignment: .leading, spacing: 3) {
+                ForEach(rotation.lines, id: \.self) { line in
+                    PixelText(line, size: 9, color: Color(white: 0.75))
+                }
+            }
         }
     }
 
@@ -537,8 +544,9 @@ struct DebugTools: View {
         }
     }
 
-    private func debugButton(_ title: String, kind: PixelButtonKind = .normal, action: @escaping () -> Void) -> some View {
-        PixelButton(title: title, kind: kind, width: 200, height: 32, size: 12) {
+    /// Half-width buttons go two to a row and still fit a phone held upright.
+    private func debugButton(_ title: String, kind: PixelButtonKind = .normal, half: Bool = false, action: @escaping () -> Void) -> some View {
+        PixelButton(title: title, kind: kind, width: half ? 136 : 200, height: 32, size: half ? 11 : 12) {
             action()
             SoundBank.shared.play(.open, pitchJitter: 0)
         }
@@ -554,13 +562,13 @@ struct DebugStepper: View {
 
     var body: some View {
         HStack(spacing: 4) {
-            PixelText(label, size: 11, color: Color(white: 0.8)).frame(width: 64, alignment: .leading)
+            PixelText(label, size: 11, color: Color(white: 0.8)).frame(width: 52, alignment: .leading)
             ForEach(steps.reversed(), id: \.self) { step in
-                PixelButton(title: "-\(step)", width: 40, height: 28, size: 10) { change(-step) }
+                PixelButton(title: "-\(step)", width: 38, height: 28, size: 10) { change(-step) }
             }
-            PixelText("\(value)", size: 14).frame(minWidth: 56)
+            PixelText("\(value)", size: 13).frame(width: 50)
             ForEach(steps, id: \.self) { step in
-                PixelButton(title: "+\(step)", width: 40, height: 28, size: 10) { change(step) }
+                PixelButton(title: "+\(step)", width: 38, height: 28, size: 10) { change(step) }
             }
         }
     }

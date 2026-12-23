@@ -64,6 +64,12 @@ final class AppDelegate: NSObject, UIApplicationDelegate {
     }
 }
 
+/// What the rotation code sees, shown in the Debug tab so a screenshot tells why the screen does or does not turn.
+final class RotationReport: ObservableObject {
+    static let shared = RotationReport()
+    @Published var lines: [String] = ["No data yet"]
+}
+
 /// Turns the whole interface by hand when the system does not do it itself (for example when the game
 /// runs inside another app that only allows portrait). It compares the way the interface is really
 /// turned with the way it should be and rotates the content by the difference, so touches still land
@@ -75,6 +81,8 @@ final class RotatingHostController: UIViewController {
     /// reports the device turning.
     private let motion = CMMotionManager()
     private var sensed: UIInterfaceOrientation?
+    private var gravity = (x: 0.0, y: 0.0, z: 0.0)
+    private var readings = 0
 
     init(content: UIViewController) {
         self.content = content
@@ -92,6 +100,10 @@ final class RotatingHostController: UIViewController {
         UIDevice.current.beginGeneratingDeviceOrientationNotifications()
         NotificationCenter.default.addObserver(self, selector: #selector(update), name: UIDevice.orientationDidChangeNotification, object: nil)
         NotificationCenter.default.addObserver(self, selector: #selector(update), name: Orientation.changed, object: nil)
+        Timer.scheduledTimer(withTimeInterval: 0.5, repeats: true) { [weak self] timer in
+            guard let self = self else { return timer.invalidate() }
+            self.report()
+        }
         if motion.isAccelerometerAvailable {
             motion.accelerometerUpdateInterval = 0.2
             motion.startAccelerometerUpdates(to: .main) { [weak self] data, _ in
@@ -110,6 +122,8 @@ final class RotatingHostController: UIViewController {
     /// Picks the side facing down, with some slack so it does not flicker between two orientations,
     /// and ignores the phone lying flat.
     private func sense(x: Double, y: Double, z: Double) {
+        gravity = (x, y, z)
+        readings += 1
         guard abs(z) < 0.8 else { return }
         let next: UIInterfaceOrientation?
         if abs(x) > abs(y) + 0.25 {
@@ -159,8 +173,51 @@ final class RotatingHostController: UIViewController {
         }
     }
 
+    /// The way the window really is turned. The window's shape decides between portrait and landscape,
+    /// because some host apps report a scene orientation that does not match the window.
+    private var actual: UIInterfaceOrientation {
+        let reported = view.window?.windowScene?.interfaceOrientation ?? .portrait
+        let size = view.window?.bounds.size ?? view.bounds.size
+        if size.width > size.height {
+            return reported.isLandscape ? reported : .landscapeRight
+        }
+        return reported == .portraitUpsideDown ? reported : .portrait
+    }
+
+    private func report() {
+        func name(_ o: UIInterfaceOrientation?) -> String {
+            switch o {
+            case .portrait?: return "portrait"
+            case .portraitUpsideDown?: return "upside down"
+            case .landscapeLeft?: return "landscape left"
+            case .landscapeRight?: return "landscape right"
+            case nil: return "none"
+            default: return "unknown"
+            }
+        }
+        let device: String
+        switch UIDevice.current.orientation {
+        case .portrait: device = "portrait"
+        case .portraitUpsideDown: device = "upside down"
+        case .landscapeLeft: device = "landscape left"
+        case .landscapeRight: device = "landscape right"
+        case .faceUp: device = "face up"
+        case .faceDown: device = "face down"
+        default: device = "unknown"
+        }
+        let size = view.window?.bounds.size ?? .zero
+        let turns = ((quarterTurns(wanted) - quarterTurns(actual)) % 4 + 4) % 4
+        RotationReport.shared.lines = [
+            "Mode: \(Orientation.mode.title)",
+            String(format: "Sensor: %@ %d  x %.2f y %.2f z %.2f", motion.isAccelerometerActive ? "on" : "off", readings, gravity.x, gravity.y, gravity.z),
+            "Sensed: \(name(sensed))  -  device: \(device)",
+            "Scene: \(name(view.window?.windowScene?.interfaceOrientation))  -  window \(Int(size.width))x\(Int(size.height))",
+            "Wanted: \(name(wanted))  -  turns \(turns)",
+        ]
+    }
+
     @objc private func update() {
-        let actual = view.window?.windowScene?.interfaceOrientation ?? .portrait
+        let actual = self.actual
         let next = target(actual: actual)
         guard next != wanted || view.window == nil else { return }
         wanted = next
@@ -173,7 +230,6 @@ final class RotatingHostController: UIViewController {
     }
 
     private func layoutContent() {
-        let actual = view.window?.windowScene?.interfaceOrientation ?? .portrait
         let turns = ((quarterTurns(wanted) - quarterTurns(actual)) % 4 + 4) % 4
         let size = view.bounds.size
         let swapped = turns % 2 == 1

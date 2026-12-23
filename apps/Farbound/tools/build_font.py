@@ -115,36 +115,31 @@ def glyph_name(char):
     return "space" if char == " " else f"uni{ord(char):04X}"
 
 
-def draw(rows, accent=False, tilde=False):
+def draw(rows, marks=()):
+    """Draws pixel rows; marks are extra (column, row) pixels such as accents, where row may be above the
+    letter (negative)."""
     pen = TTGlyphPen(None)
-    for r, row in enumerate(rows):
+    cells = [(c, r) for r, row in enumerate(rows) for c, cell in enumerate(row) if cell == "#"] + list(marks)
+    for c, r in cells:
         y_top = (7 - r) * CELL
-        for c, cell in enumerate(row):
-            if cell != "#":
-                continue
-            x0, x1 = c * CELL, (c + 1) * CELL
-            pen.moveTo((x0, y_top - CELL))
-            pen.lineTo((x0, y_top))
-            pen.lineTo((x1, y_top))
-            pen.lineTo((x1, y_top - CELL))
-            pen.closePath()
-    if tilde:
-        # A wavy line over the letter (for ñ), two cells high.
-        for c, lift in enumerate((0, 1, 0, 1)):
-            y = 800 + lift * CELL // 2
-            pen.moveTo((c * CELL, y))
-            pen.lineTo((c * CELL, y + CELL // 2))
-            pen.lineTo(((c + 1) * CELL, y + CELL // 2))
-            pen.lineTo(((c + 1) * CELL, y))
-            pen.closePath()
-    elif accent:
-        width = max(len(row) for row in rows)
-        x = (width // 2) * CELL
-        pen.moveTo((x, 900))
-        pen.lineTo((x + CELL, 1000))
-        pen.lineTo((x + CELL, 900))
+        x0, x1 = c * CELL, (c + 1) * CELL
+        pen.moveTo((x0, y_top - CELL))
+        pen.lineTo((x0, y_top))
+        pen.lineTo((x1, y_top))
+        pen.lineTo((x1, y_top - CELL))
         pen.closePath()
     return pen.glyph()
+
+
+def accent_marks(rows, lower, tilde):
+    """Pixels of an acute accent or a tilde sitting one empty row above the letter."""
+    top = 0 if lower else -2          # lowercase letters start on row 2, capitals on row 0
+    width = max(len(row) for row in rows)
+    if tilde:
+        wave = [".##.#", "#.##."] if width >= 5 else [".#.#", "#.#."]
+        return [(c, top - 1 + r) for r, row in enumerate(wave) for c, cell in enumerate(row) if cell == "#"]
+    middle = max(0, (width - 1) // 2)
+    return [(middle, top), (middle + 1, top - 1)]
 
 
 def main():
@@ -155,18 +150,23 @@ def main():
     metrics[".notdef"] = (600, 0)
     for ch in chars:
         name = glyph_name(ch)
+        marks = ()
         if ch == " ":
-            rows, accent = [], False
+            rows = []
             width = 4
         elif ch in ACCENTS:
-            rows, accent = GLYPHS[ACCENTS[ch]], True
+            rows = list(GLYPHS[ACCENTS[ch]])
+            if ch == "í":
+                rows[0] = "."          # the accent replaces the dot of the i
+            marks = accent_marks(rows, ch.islower(), False)
         elif ch in ("ñ", "Ñ"):
-            rows, accent = GLYPHS["n" if ch == "ñ" else "N"], "tilde"
+            rows = GLYPHS["n" if ch == "ñ" else "N"]
+            marks = accent_marks(rows, ch == "ñ", True)
         else:
-            rows, accent = GLYPHS[ch], False
+            rows = GLYPHS[ch]
         if ch != " ":
-            width = max(len(row) for row in rows) + 1
-        glyphs[name] = draw(rows, accent == True, tilde=accent == "tilde")
+            width = max([len(row) for row in rows] + [c + 1 for c, _ in marks]) + 1
+        glyphs[name] = draw(rows, marks)
         metrics[name] = (width * CELL, 0)
         cmap[ord(ch)] = name
 

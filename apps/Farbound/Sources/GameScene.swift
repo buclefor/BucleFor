@@ -102,11 +102,12 @@ final class GameScene: SKScene {
     private let toolFrontFrames: [[SKTexture]] = (0..<8).map {
         Art.frames("hero_tool_front", frameWidth: CGFloat(HeroArt.frameWidth), frameHeight: CGFloat(HeroArt.frameHeight), row: $0)
     }
-    private let slashFrames: [[SKTexture]] = (0..<8).map { Art.frames("slash", frameWidth: 80, frameHeight: 80, row: $0) }
+    private let slashFrames: [[SKTexture]] = (0..<8).map { Art.frames("slash", frameWidth: 96, frameHeight: 96, row: $0) }
     private var attackClock: CGFloat = 1
     private var attackColumn = 0
     private let baseSpeed: CGFloat = 78
-    private let spawnPoint = CGPoint(x: 10, y: -14)
+    static let spawn = CGPoint(x: 10, y: -14)
+    private let spawnPoint = GameScene.spawn
     private var velocity = CGVector.zero
     private var moveInput = CGVector.zero
     private var walkDistance: CGFloat = 0
@@ -235,12 +236,13 @@ final class GameScene: SKScene {
         stall.zPosition = depth(shopPosition.y)
         world.addChild(stall)
         // The merchant stands beside the stall, in front of it, so the awning never hides them.
-        let merchantFrames = Art.frames("merchant", frameWidth: 48, frameHeight: 48)
+        // Drawn with the hero's own skeleton, so it shares the hero's frame size and ground line.
+        let merchantFrames = Art.frames("merchant", frameWidth: CGFloat(HeroArt.frameWidth), frameHeight: CGFloat(HeroArt.frameHeight))
         let merchant = SKSpriteNode(texture: merchantFrames.first)
-        merchant.anchorPoint = CGPoint(x: 0.5, y: 3.5 / 48)
+        merchant.anchorPoint = CGPoint(x: 0.5, y: CGFloat(HeroArt.footRow) / CGFloat(HeroArt.frameHeight))
         merchant.position = CGPoint(x: shopPosition.x + 34, y: shopPosition.y - 6)
         merchant.zPosition = depth(merchant.position.y)
-        merchant.run(.repeatForever(.animate(with: merchantFrames, timePerFrame: 0.35)))
+        merchant.run(.repeatForever(.animate(with: merchantFrames, timePerFrame: 0.3)))
         world.addChild(merchant)
 
         let forge = SKSpriteNode(texture: Art.frames("forge", frameWidth: 50, frameHeight: 44)[0])
@@ -1111,11 +1113,12 @@ final class GameScene: SKScene {
                         enemy.heading = .zero
                     }
                 }
-                let frame = min(5, Int(enemy.hopPhase * 6))
+                // Twelve frames: gather (0-1), in the air (2-9), land and wobble (10-11).
+                let frame = min(enemy.frames.count - 1, Int(enemy.hopPhase * CGFloat(enemy.frames.count)))
                 enemy.body.texture = enemy.frames[frame]
-                if frame >= 3 && frame <= 4 {
-                    motion.dx += enemy.heading.dx * kind.speed * dt
-                    motion.dy += enemy.heading.dy * kind.speed * dt
+                if frame >= 2 && frame <= 9 {
+                    motion.dx += enemy.heading.dx * kind.speed * 0.5 * dt
+                    motion.dy += enemy.heading.dy * kind.speed * 0.5 * dt
                 }
             } else {
                 enemy.thinkTimer -= dt
@@ -1245,6 +1248,7 @@ final class GameScene: SKScene {
 
     private func unlock(_ tile: Int) {
         guard !unlocked.contains(tile), state.level >= World.tiles[tile].requiredLevel, state.spendCoins(World.tiles[tile].price) else { return }
+        state.noteBought(tile)
         raise([tile])
     }
 
@@ -1326,6 +1330,7 @@ final class GameScene: SKScene {
     // MARK: - Debug
 
     private func debug(_ action: DebugAction) {
+        state.beginDebug()
         switch action {
         case .unlockAll:
             raise(Array(0..<World.tileCount))

@@ -59,6 +59,10 @@ final class GameState: ObservableObject {
     /// Recent pickups shown under the minimap; the same item picked again soon adds to its line.
     @Published private(set) var pickups: [Pickup] = []
 
+    /// The progress as it would be without any debug help. Made the first time a debug tool is used; from
+    /// then on normal play changes both this and the live progress, and only this one is ever saved.
+    private var clean: CleanProgress?
+
     // Debug switches.
     @Published var godMode = false
     @Published var fastWalk = false
@@ -93,15 +97,30 @@ final class GameState: ObservableObject {
 
     /// Copies the progress into a save.
     func write(into save: inout SaveGame) {
-        save.health = health
-        save.level = level
-        save.experience = experience
-        save.inventory = Dictionary(uniqueKeysWithValues: inventory.map { ($0.key.rawValue, $0.value) })
-        save.tools = Dictionary(uniqueKeysWithValues: toolLevels.map { ($0.key.rawValue, $0.value) })
-        save.unlocked = unlockedTiles.sorted()
-        save.heroX = Double(heroPosition.x)
-        save.heroY = Double(heroPosition.y)
+        let progress = clean ?? CleanProgress(level: level, experience: experience, inventory: inventory, toolLevels: toolLevels, unlockedTiles: unlockedTiles)
+        save.health = min(health, Progress.maxHealth(progress.level))
+        save.level = progress.level
+        save.experience = progress.experience
+        save.inventory = Dictionary(uniqueKeysWithValues: progress.inventory.map { ($0.key.rawValue, $0.value) })
+        save.tools = Dictionary(uniqueKeysWithValues: progress.toolLevels.map { ($0.key.rawValue, $0.value) })
+        save.unlocked = progress.unlockedTiles.sorted()
+        // Standing on an island that only debug opened would leave the hero in the sea: start at home instead.
+        let onOwnLand = World.tile(at: heroPosition).map { progress.unlockedTiles.contains($0) } ?? false
+        let position = onOwnLand ? heroPosition : GameScene.spawn
+        save.heroX = Double(position.x)
+        save.heroY = Double(position.y)
         save.updated = Date()
+    }
+
+    /// Starts keeping the debug-free progress apart. Every debug tool calls this before it changes anything.
+    func beginDebug() {
+        guard clean == nil else { return }
+        clean = CleanProgress(level: level, experience: experience, inventory: inventory, toolLevels: toolLevels, unlockedTiles: unlockedTiles)
+    }
+
+    /// Records an island bought in normal play.
+    func noteBought(_ tile: Int) {
+        clean?.unlockedTiles.insert(tile)
     }
 
     // MARK: Options
@@ -154,6 +173,12 @@ final class GameState: ObservableObject {
 
     func add(_ item: ItemKind, _ amount: Int = 1) {
         inventory[item] = count(item) + amount
+        clean?.inventory[item, default: 0] += amount
+    }
+
+    private func debugGive(_ item: ItemKind, _ amount: Int) {
+        beginDebug()
+        inventory[item] = count(item) + amount
     }
 
     func has(_ cost: [ItemAmount]) -> Bool {
@@ -162,7 +187,10 @@ final class GameState: ObservableObject {
 
     private func take(_ cost: [ItemAmount]) -> Bool {
         guard has(cost) else { return false }
-        for price in cost { inventory[price.item] = count(price.item) - price.amount }
+        for price in cost {
+            inventory[price.item] = count(price.item) - price.amount
+            if let have = clean?.inventory[price.item] { clean?.inventory[price.item] = max(0, have - price.amount) }
+        }
         return true
     }
 
@@ -179,18 +207,31 @@ final class GameState: ObservableObject {
     // MARK: Experience
 
     func gainExperience(_ amount: Int) {
-        guard level < Progress.maxLevel else { return }
-        experience += amount
-        var leveled = false
-        while experience >= experienceToNext, level < Progress.maxLevel {
-            experience -= experienceToNext
-            level += 1
-            leveled = true
+        if var progress = clean {
+            _ = GameState.grow(&progress.level, &progress.experience, by: amount)
+            clean = progress
         }
-        if leveled {
+        addExperience(amount)
+    }
+
+    private func addExperience(_ amount: Int) {
+        if GameState.grow(&level, &experience, by: amount) {
             health = maxHealth
             onLevelUp?()
         }
+    }
+
+    /// Adds experience to a level and its bar; true when the level went up.
+    private static func grow(_ level: inout Int, _ experience: inout Int, by amount: Int) -> Bool {
+        guard level < Progress.maxLevel else { return false }
+        experience += amount
+        var leveled = false
+        while experience >= Progress.experienceToNext(level), level < Progress.maxLevel {
+            experience -= Progress.experienceToNext(level)
+            level += 1
+            leveled = true
+        }
+        return leveled
     }
 
     // MARK: Land
@@ -246,6 +287,7 @@ final class GameState: ObservableObject {
             return
         }
         toolLevels[tool] = current + 1
+        if let cleanLevel = clean?.toolLevels[tool] { clean?.toolLevels[tool] = min(Tool.maxLevel, cleanLevel + 1) }
         SoundBank.shared.play(.unlock, pitchJitter: 0)
     }
 
@@ -263,55 +305,66 @@ final class GameState: ObservableObject {
             return
         }
         inventory[item] = count(item) - 1
+        if let have = clean?.inventory[item] { clean?.inventory[item] = max(0, have - 1) }
         health = min(maxHealth, health + healing)
         SoundBank.shared.play(item == .potion ? .heal : .eat, pitchJitter: 0)
     }
 
-    // MARK: Debug
+    // MARK: Debug (never saved: see `clean`)
 
-    func debugAddCoins(_ amount: Int) { add(.coin, amount) }
-
-    func debugLevelUp(_ levels: Int) {
-        for _ in 0..<levels where level < Progress.maxLevel { gainExperience(experienceToNext - experience) }
-    }
+    func debugAddCoins(_ amount: Int) { debugGive(.coin, amount) }
 
     /// Jumps straight to a level, up or down, with an empty experience bar.
     func debugSetLevel(_ target: Int) {
+        beginDebug()
         level = min(max(target, 1), Progress.maxLevel)
         experience = 0
         health = maxHealth
         SoundBank.shared.play(.unlock, pitchJitter: 0)
     }
 
-    func debugAddExperience(_ amount: Int) { gainExperience(amount) }
+    func debugAddExperience(_ amount: Int) {
+        beginDebug()
+        addExperience(amount)
+    }
 
     func debugAdd(_ item: ItemKind, _ amount: Int) {
-        add(item, amount)
+        debugGive(item, amount)
         SoundBank.shared.play(.pickup, pitchJitter: 0)
     }
 
     func debugSetTool(_ tool: Tool, level toolLevel: Int) {
+        beginDebug()
         toolLevels[tool] = min(max(toolLevel, 1), Tool.maxLevel)
     }
 
     func debugAddAllItems() {
-        for item in ItemKind.allCases where item != .coin { add(item, 50) }
+        for item in ItemKind.allCases where item != .coin { debugGive(item, 50) }
         SoundBank.shared.play(.pickup, pitchJitter: 0)
     }
 
-    func debugMaxTools() {
-        for tool in Tool.allCases { toolLevels[tool] = Tool.maxLevel }
-        SoundBank.shared.play(.unlock, pitchJitter: 0)
+    func debugHeal() {
+        beginDebug()
+        health = maxHealth
     }
 
-    func debugHeal() { health = maxHealth }
-
     func debugReset() {
+        beginDebug()
         level = 1
         experience = 0
         health = maxHealth
         toolLevels = [.pickaxe: 1, .axe: 1, .sword: 1]
     }
+}
+
+/// Level, items, tools and islands: what a save keeps.
+private struct CleanProgress {
+    var level: Int
+    var experience: Int
+    var inventory: [ItemKind: Int]
+    var toolLevels: [Tool: Int]
+    var unlockedTiles: Set<Int>
+
 }
 
 struct Pickup: Identifiable, Equatable {
