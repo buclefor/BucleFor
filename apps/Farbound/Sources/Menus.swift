@@ -301,7 +301,7 @@ struct SavesView: View {
                         ForEach(model.saves) { save in
                             HStack(spacing: 12) {
                                 if let image = HeroArt.preview(save.appearance, direction: 0) {
-                                    Image(uiImage: image).interpolation(.none).resizable().frame(width: 32, height: 44)
+                                    Image(uiImage: image).interpolation(.none).resizable().frame(width: 33, height: 45)
                                         .background(Bevel.slot)
                                 }
                                 VStack(alignment: .leading, spacing: 4) {
@@ -380,7 +380,7 @@ struct NewGameView: View {
                     PixelText("Character", size: 18, color: PixelStyle.ink, shadow: false)
                     ZStack {
                         if let preview = preview {
-                            Image(uiImage: preview).interpolation(.none).resizable().frame(width: 108, height: 150)
+                            Image(uiImage: preview).interpolation(.none).resizable().frame(width: 110, height: 150)
                         }
                     }
                     .frame(width: 170, height: 170)
@@ -422,7 +422,7 @@ struct NewGameView: View {
                             row("Save name") { PixelField(placeholder: "My island", text: $saveName, width: 220) }
                             row("Seed") {
                                 HStack(spacing: 8) {
-                                    PixelField(placeholder: "Any word or number", text: $seed, width: 170)
+                                    PixelField(placeholder: "Any word or number", text: $seed, width: 130)
                                     PixelButton(title: "Dice", width: 64, height: 32) { seed = String(Int.random(in: 100_000...999_999)) }
                                 }
                             }
@@ -430,14 +430,15 @@ struct NewGameView: View {
                         }
                         .padding(.vertical, 4)
                     }
-                    HStack(spacing: 10) {
-                        PixelButton(title: "Back", width: 110) { model.screen = .title }
-                        PixelButton(title: "Random look", width: 150) {
-                            let name = look.name
-                            look = Appearance.random()
-                            look.name = name
+                    // Three buttons in a row when there is room, Random look above the other two when upright.
+                    let narrow = geometry.size.width < 470
+                    VStack(spacing: 8) {
+                        if narrow { randomButton }
+                        HStack(spacing: 10) {
+                            PixelButton(title: "Back", width: narrow ? 130 : 110) { model.screen = .title }
+                            if !narrow { randomButton }
+                            PixelButton(title: "Start", kind: .accent, width: narrow ? 130 : 110) { start() }
                         }
-                        PixelButton(title: "Start", kind: .accent, width: 110) { start() }
                     }
                 }
                 .padding(12)
@@ -459,10 +460,18 @@ struct NewGameView: View {
         }
     }
 
+    private var randomButton: some View {
+        PixelButton(title: "Random look", width: 150) {
+            let name = look.name
+            look = Appearance.random()
+            look.name = name
+        }
+    }
+
     private func row<Content: View>(_ title: String, @ViewBuilder content: () -> Content) -> some View {
         HStack(spacing: 10) {
             PixelText(title, size: 13, color: PixelStyle.ink, shadow: false)
-                .frame(width: 92, alignment: .leading)
+                .frame(width: 80, alignment: .leading)
             content()
         }
     }
@@ -504,8 +513,8 @@ struct LoadingView: View {
     var body: some View {
         ZStack {
             TitleBackground()
-            PixelText("Raising the islands" + String(repeating: ".", count: dots), size: 20)
-                .frame(width: 320, alignment: .leading)
+            PixelText("Raising the islands" + String(repeating: ".", count: dots), size: 18)
+                .frame(width: 280, alignment: .leading)
                 .padding(18)
                 .background(Bevel.panel.opacity(0.9))
         }

@@ -201,9 +201,12 @@ struct Appearance: Codable, Equatable {
 /// sheet with each pixel's depth (red = high byte, green = low byte). Layers are stacked pixel by pixel,
 /// the nearest wins, so an arm can pass in front of the coat in one frame and behind it in the next.
 enum HeroArt {
-    /// Frame size in pixels; the art has twice the detail of the world, so this is 36 x 50 points.
-    static let frameWidth = 72
-    static let frameHeight = 100
+    /// Frame size in pixels (and points): the 16-bit hero, about three heads tall.
+    /// (tools/build_hero_rig.py --bits=32 makes the taller 32-bit hero: 72 x 100 pixels at 36 x 50 points.)
+    static let frameWidth = 44
+    static let frameHeight = 60
+    /// Pixels from the bottom of a frame to the soles of the feet.
+    static let footRow = 5
     static let walkColumns = 20       // 8 breathing + 12 walking
     static let idleFrames = 8
     static let attackFrames = 8

@@ -373,7 +373,7 @@ struct OptionsPanel: View {
                 ScrollView(.horizontal, showsIndicators: false) {
                     HStack(spacing: 6) {
                         ForEach(tabs, id: \.self) { item in
-                            PixelButton(title: item.rawValue, kind: item == tab ? .accent : .normal, width: 104, height: 32, size: 13) {
+                            PixelButton(title: item.rawValue, kind: item == tab ? .accent : .normal, width: 74, height: 32, size: 11) {
                                 tab = item
                             }
                         }
@@ -391,7 +391,7 @@ struct OptionsPanel: View {
                         PixelText("Screen", size: 13, color: Color(white: 0.85))
                         HStack(spacing: 6) {
                             ForEach(OrientationMode.allCases, id: \.self) { mode in
-                                PixelButton(title: mode.title, kind: state.orientationMode == mode ? .accent : .normal, width: 100, height: 34, size: 12) {
+                                PixelButton(title: mode.title, kind: state.orientationMode == mode ? .accent : .normal, width: 92, height: 34, size: 11) {
                                     state.setOrientation(mode)
                                 }
                             }
@@ -506,9 +506,9 @@ struct DebugTools: View {
             ForEach(Tool.allCases, id: \.self) { tool in
                 HStack(spacing: 6) {
                     PixelImage(name: tool.textureName(level: state.level(of: tool)), height: 22)
-                    PixelText(tool.rawValue.capitalized, size: 12).frame(width: 74, alignment: .leading)
+                    PixelText(tool.rawValue.capitalized, size: 12).frame(width: 64, alignment: .leading)
                     ForEach(1...Tool.maxLevel, id: \.self) { toolLevel in
-                        PixelButton(title: "Lv\(toolLevel)", kind: state.level(of: tool) == toolLevel ? .accent : .normal, width: 54, height: 28, size: 11) {
+                        PixelButton(title: "Lv\(toolLevel)", kind: state.level(of: tool) == toolLevel ? .accent : .normal, width: 50, height: 28, size: 11) {
                             state.debugSetTool(tool, level: toolLevel)
                         }
                     }
@@ -605,21 +605,24 @@ struct SellRow: View {
     var body: some View {
         let have = state.count(offer.item)
         let bundles = have / offer.amount
-        HStack(spacing: 10) {
+        // Buttons under the name, so the row fits a phone held upright.
+        HStack(alignment: .top, spacing: 10) {
             PixelImage(name: offer.item.textureName, height: 22)
                 .frame(width: 26)
-            VStack(alignment: .leading, spacing: 4) {
+            VStack(alignment: .leading, spacing: 6) {
                 PixelText(offer.item.title, size: 13)
                 PixelText("You have \(have)  -  \(offer.amount) for \(offer.coins)c", size: 10, color: Color(white: 0.8))
+                HStack(spacing: 8) {
+                    PixelButton(title: "Sell \(offer.amount) +\(offer.coins)", enabled: bundles > 0, width: 104, height: 32, size: 11) {
+                        state.sell(offer, bundles: 1)
+                    }
+                    PixelButton(title: bundles > 0 ? "All \(bundles * offer.amount) +\(bundles * offer.coins)" : "Sell all",
+                                kind: .accent, enabled: bundles > 0, width: 118, height: 32, size: 11) {
+                        state.sell(offer, bundles: nil)
+                    }
+                }
             }
-            Spacer(minLength: 4)
-            PixelButton(title: "Sell \(offer.amount) +\(offer.coins)", enabled: bundles > 0, width: 104, height: 32, size: 11) {
-                state.sell(offer, bundles: 1)
-            }
-            PixelButton(title: bundles > 0 ? "All \(bundles * offer.amount) +\(bundles * offer.coins)" : "Sell all",
-                        kind: .accent, enabled: bundles > 0, width: 118, height: 32, size: 11) {
-                state.sell(offer, bundles: nil)
-            }
+            Spacer(minLength: 0)
         }
         .padding(.horizontal, 10)
         .padding(.vertical, 6)

@@ -77,8 +77,7 @@ final class GameScene: SKScene {
     private let cameraNode = SKCameraNode()
 
     // Hero: 8 rows of directions (0 faces the camera, 2 faces right), columns breathing 0-7 and walk 8-19.
-    // Frames are 72 x 100 pixels of art shown at 36 x 50 points.
-    private static let heroSize = CGSize(width: 36, height: 50)
+    private static let heroSize = CGSize(width: HeroArt.frameWidth, height: HeroArt.frameHeight)
     private static let attackFrameCount = HeroArt.attackFrames
     /// When each of the eight strike frames starts; the blow lands at the start of frame 4.
     private static let attackTimes: [CGFloat] = [0, 0.04, 0.08, 0.12, 0.15, 0.19, 0.25, 0.31]
@@ -255,9 +254,8 @@ final class GameScene: SKScene {
         shadow.position = CGPoint(x: 0, y: 1)
         shadow.setScale(1.2)
         hero.addChild(shadow)
-        // The feet stand 8 pixels above the bottom of the frame.
         for node in [toolBack, heroBody, toolFront] {
-            node.anchorPoint = CGPoint(x: 0.5, y: 8.0 / CGFloat(HeroArt.frameHeight))
+            node.anchorPoint = CGPoint(x: 0.5, y: CGFloat(HeroArt.footRow) / CGFloat(HeroArt.frameHeight))
             node.size = GameScene.heroSize
         }
         toolBack.zPosition = -0.01
@@ -469,7 +467,7 @@ final class GameScene: SKScene {
             toolFront.isHidden = true
             if moved > 0.15 {
                 // Twelve frames over one full stride (two steps).
-                heroBody.texture = heroFrames[facing][HeroArt.idleFrames + Int(walkDistance / 2.2) % 12]
+                heroBody.texture = heroFrames[facing][HeroArt.idleFrames + Int(walkDistance / 1.8) % 12]
                 idleClock = 0
             } else {
                 idleClock += dt

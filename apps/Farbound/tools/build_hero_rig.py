@@ -24,7 +24,18 @@ import numpy as np
 from PIL import Image
 
 from hero_concepts import Sprite
-from rig_hero import (CELL_H, CELL_W, HEAD_R, HAIR_STYLES, SPIKES, View, box, convex_hull, pose, v)
+from rig_hero import CELL_H as RIG_H, CELL_W as RIG_W, GROUND as RIG_GROUND
+from rig_hero import HEAD_R, HAIR_STYLES, SPIKES, View, box, convex_hull, pose, v
+
+# Two looks for the same skeleton. "16": about three heads tall like the 16-bit concepts, drawn at the
+# world's pixel size; "32": the tall 32-bit hero at twice the detail.
+PROFILES = {
+    16: dict(scale=0.5, head=1.6, legs=0.8, w=44, h=60, ground=55),
+    32: dict(scale=1.0, head=1.0, legs=1.0, w=RIG_W, h=RIG_H, ground=RIG_GROUND),
+}
+BITS = 32 if "--bits=32" in sys.argv else 16
+PROFILE = PROFILES[BITS]
+FW, FH = PROFILE["w"], PROFILE["h"]
 
 OUT = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "Resources")
 GREY = (234, 234, 234)
@@ -46,13 +57,25 @@ STYLES = dict(
 BIAS = dict(body=0.0, bottom=0.05, shoes=0.07, top=0.09, cape=0.11, face=0.03, hair=0.04, head=0.13)
 
 
+def shorten(point):
+    """Shorter legs for the small, big-headed profile: everything below the hips is squeezed toward the ground."""
+    legs = PROFILE["legs"]
+    if legs == 1:
+        return point
+    hip = 40.0
+    up = point[1] * legs if point[1] < hip else point[1] - hip * (1 - legs)
+    return v(point[0], up, point[2])
+
+
 class Layer:
     """One slot style for one frame: a Sprite plus the depth of every painted pixel."""
 
-    def __init__(self, view, bias):
+    def __init__(self, view, bias, j=None):
         self.view = view
-        self.s = Sprite(CELL_W, CELL_H)
-        self.depth = np.full((CELL_H, CELL_W), -1e9)
+        self.head_point = j["head"] if j is not None else None
+        self.head_mode = False
+        self.s = Sprite(FW, FH)
+        self.depth = np.full((FH, FW), -1e9)
         self.bias = bias
         self.n = 0
 
@@ -65,22 +88,35 @@ class Layer:
         return key
 
     def p(self, point):
-        return self.view.project(point)
+        """Character space to frame pixels; points of the head grow round the head when the profile wants a big head."""
+        if self.head_mode and PROFILE["head"] != 1:
+            hs = PROFILE["head"]
+            point = self.head_point + (point - self.head_point) * hs + v(0, HEAD_R * (hs - 1) * 0.85, 0)
+        x, y, d = self.view.project(shorten(point))
+        k = PROFILE["scale"]
+        return FW / 2 + (x - RIG_W / 2) * k, PROFILE["ground"] + (y - RIG_GROUND) * k, d
 
-    def at(self, d, fn):
-        """Runs a drawing function and gives every pixel it paints the depth d."""
+    def u(self, r):
+        """A length in pixels at this scale."""
+        return r * PROFILE["scale"] * (PROFILE["head"] if self.head_mode else 1)
+
+    def at(self, d, fn, head=False):
+        """Runs a drawing function and gives every pixel it paints the depth d (head: drawn in head space)."""
         before = self.s.mat.copy()
         fixed_before = set(self.s.fixed)
+        self.head_mode = head
         fn()
+        self.head_mode = False
         changed = self.s.mat != before
         self.depth[changed] = d + self.bias
         for xy in set(self.s.fixed) - fixed_before:
             x, y = xy
-            if 0 <= x < CELL_W and 0 <= y < CELL_H:
+            if 0 <= x < FW and 0 <= y < FH:
                 self.depth[y, x] = max(self.depth[y, x], d + self.bias + 0.01)
 
     # Shapes.
     def capsule(self, key, a, b, wa, wb):
+        wa, wb = self.u(wa), self.u(wb)
         ax, ay, _ = self.p(a)
         bx, by, _ = self.p(b)
         dx, dy = bx - ax, by - ay
@@ -96,6 +132,7 @@ class Layer:
         self.s.poly(key, [tuple(q) for q in convex_hull(pts)])
 
     def blob(self, key, center, r, squash=1.0):
+        r = self.u(r)
         x, y, _ = self.p(center)
         self.s.ellipse(key, (x - r, y - r * squash, x + r, y + r * squash))
 
@@ -111,11 +148,11 @@ class Layer:
         img[~solid] = 0
         fx = np.zeros_like(img)
         for (x, y), rgb in fixed.items():
-            if 0 <= x < CELL_W and 0 <= y < CELL_H:
+            if 0 <= x < FW and 0 <= y < FH:
                 fx[y, x] = (*rgb, 255)
                 img[y, x] = 0
         painted = (img[..., 3] > 0) | (fx[..., 3] > 0)
-        z = np.zeros((CELL_H, CELL_W, 4), np.uint8)
+        z = np.zeros((FH, FW, 4), np.uint8)
         value = np.clip(np.round((self.depth + 64) * 256), 0, 65535).astype(np.int64)
         z[..., 0] = value >> 8
         z[..., 1] = value & 255
@@ -176,15 +213,16 @@ def draw_body(L, j, female, show_feet=True):
     def head_fn():
         k = L.mat()
         hx, hy, hd = L.p(head)
-        L.s.ellipse(k, (hx - HEAD_R * 0.86, hy - HEAD_R, hx + HEAD_R * 0.86, hy + HEAD_R * 1.04))
+        R = L.u(HEAD_R)
+        L.s.ellipse(k, (hx - R * 0.86, hy - R, hx + R * 0.86, hy + R * 1.04))
         jaw = L.p(head + v(0, -6.6, 2.2))
-        jw = 3.4 if female else 3.8
-        L.s.ellipse(k, (jaw[0] - jw, jaw[1] - 2.6, jaw[0] + jw, jaw[1] + 1.4))
+        jw = L.u(3.4 if female else 3.8)
+        L.s.ellipse(k, (jaw[0] - jw, jaw[1] - L.u(2.6), jaw[0] + jw, jaw[1] + L.u(1.4)))
         for sx in (-1, 1):
             ear = L.p(head + v(sx * HEAD_R * 0.84, -0.4, -0.6))
             if ear[2] > hd - 3:
                 e = L.mat()
-                L.s.ellipse(e, (ear[0] - 1.2, ear[1] - 1.8, ear[0] + 1.2, ear[1] + 1.6))
+                L.s.ellipse(e, (ear[0] - L.u(1.2), ear[1] - L.u(1.8), ear[0] + L.u(1.2), ear[1] + L.u(1.6)))
         # The nose as a shadow on the skin.
         nose = L.p(head + v(0, -2.6, HEAD_R + 0.6))
         if nose[2] > hd + 1 and view.f[1] > -0.3:
@@ -192,7 +230,7 @@ def draw_body(L, j, female, show_feet=True):
             side = 1 if view.f[0] >= 0 else -1
             pts = [(nx + side, ny), (nx + side, ny + 1)] if abs(view.f[0]) > 0.3 else [(nx, ny + 1)]
             L.s.shade(-2, pts)
-    L.at(depth_of(view, head) + 0.8, head_fn)
+    L.at(depth_of(view, head) + 0.8, head_fn, head=True)
 
 
 # MARK: - Face
@@ -259,7 +297,7 @@ def draw_face(L, j, style, female):
             else:
                 for b in [(-1.6, -4.0, 4.9, 1.6), (1.6, -4.0, 4.9, 1.6)]:
                     L.blob(k, head + v(*b[:3]), b[3], 0.7)
-    L.at(d + 0.2, features)
+    L.at(d + 0.2, features, head=True)
 
 
 # MARK: - Hair
@@ -301,7 +339,7 @@ def draw_hair(L, j, style):
         k = L.mat(dark=True)
         for b in back:
             L.blob(k, head + v(*b[:3]), b[3])
-    L.at(d_head - 6, back_fn)
+    L.at(d_head - 6, back_fn, head=True)
 
     def front_fn():
         k = L.mat()
@@ -313,24 +351,24 @@ def draw_hair(L, j, style):
                 pa, pb = L.p(head + v(*a)), L.p(head + v(*b))
                 dx, dy = pb[0] - pa[0], pb[1] - pa[1]
                 n = math.hypot(dx, dy) or 1
-                nx, ny = -dy / n * 2.4, dx / n * 2.4
+                nx, ny = -dy / n * L.u(2.4), dx / n * L.u(2.4)
                 s.poly(k, [(pa[0] + nx, pa[1] + ny), (pb[0], pb[1]), (pa[0] - nx, pa[1] - ny)])
         # Cut at the hairline so the face shows: just above the brows on the face side, down to the nape behind.
         if view.f[1] > -0.5:
             ys, xs = np.mgrid[0:s.h, 0:s.w]
-            u = (xs + 0.5 - hx) * view.f[0] / HEAD_R
-            hairline = hy - 3.2 + np.clip(-u, 0, None) * 9.0 * (1 - max(view.f[1], 0))
+            u = (xs + 0.5 - hx) * view.f[0] / L.u(HEAD_R)
+            hairline = hy - L.u(3.2) + np.clip(-u, 0, None) * L.u(9.0) * (1 - max(view.f[1], 0))
             if style in ("bob", "long"):
                 # Side locks frame the face down to the jaw.
-                side = np.abs(xs + 0.5 - hx) > HEAD_R * (0.62 if view.f[1] > 0.6 else 0.3)
-                hairline = np.where(side & (u < 0.55), hy + 6.0, hairline)
+                side = np.abs(xs + 0.5 - hx) > L.u(HEAD_R) * (0.62 if view.f[1] > 0.6 else 0.3)
+                hairline = np.where(side & (u < 0.55), hy + L.u(6.0), hairline)
             below = (ys + 0.5 > hairline) & (s.mat != before)
             s.mat[below] = before[below]
         if style == "ponytail" or style == "braid":
             tie = head + v(0, 1.5, -6.0)
             if L.p(tie)[2] > hd - 7:
                 s.color((236, 186, 74), [(int(L.p(tie)[0]), int(L.p(tie)[1]))])
-    L.at(d_head + 0.3, front_fn)
+    L.at(d_head + 0.3, front_fn, head=True)
 
 
 # MARK: - Headwear
@@ -345,36 +383,37 @@ def draw_head_wear(L, j, style):
     if style == "hood":
         def back():
             k = L.mat(dark=True)
-            L.blob(k, head + v(0, 1.0, -2.0), HEAD_R + 2.2, 1.08)
+            L.blob(k, head + v(0, 1.0, -2.0), HEAD_R + 2.2 / PROFILE["head"], 1.08)
             L.hull(k, box(j["neck"], 6.6, 4.6, -2.0) + [head + v(0, 4, -3)])
-        L.at(d - 7, back)
+        L.at(d - 7, back, head=True)
 
         def rim():
             k = L.mat()
             s = L.s
             before = s.mat.copy()
-            L.blob(k, head + v(0, 2.0, 0.6), HEAD_R + 1.8, 1.05)
+            L.blob(k, head + v(0, 2.0, 0.6), HEAD_R + 1.8 / PROFILE["head"], 1.05)
             # Open in front for the face.
             if view.f[1] > -0.3:
                 fx, fy, _ = L.p(head + v(0, -1.2, HEAD_R * 0.7))
                 ys, xs = np.mgrid[0:s.h, 0:s.w]
-                face = ((xs + 0.5 - fx) / (HEAD_R * 0.86)) ** 2 + ((ys + 0.5 - fy) / (HEAD_R * 1.05)) ** 2 < 1
-                face &= ys + 0.5 > hy - 4
+                face = ((xs + 0.5 - fx) / L.u(HEAD_R * 0.92)) ** 2 + ((ys + 0.5 - fy) / L.u(HEAD_R * 1.2)) ** 2 < 1
+                face &= ys + 0.5 > hy - L.u(4)
                 cut = face & (s.mat != before)
                 s.mat[cut] = before[cut]
             # The cowl over the shoulders.
             L.hull(k, box(j["neck"], 6.4, 4.4, -2.6) + box(j["neck"], 4.6, 3.6, 1.0))
-        L.at(d + 0.6, rim)
+        L.at(d + 0.6, rim, head=True)
     elif style == "hat":
         def hat():
             k = L.mat()
             bx, by, _ = L.p(head + v(0, 4.2, 0))
-            L.s.ellipse(k, (bx - 13, by - 3.2, bx + 13, by + 3.2))
+            u = L.u
+            L.s.ellipse(k, (bx - u(13), by - u(3.2), bx + u(13), by + u(3.2)))
             c = L.mat()
-            L.s.poly(c, [(bx - 7, by - 1), (bx - 6, by - 10), (bx - 1, by - 12), (bx + 6, by - 10), (bx + 7, by - 1)])
-            band = [(x, int(by - 3)) for x in range(int(bx - 6), int(bx + 7))]
+            L.s.poly(c, [(bx - u(7), by - u(1)), (bx - u(6), by - u(10)), (bx - u(1), by - u(12)), (bx + u(6), by - u(10)), (bx + u(7), by - u(1))])
+            band = [(x, int(by - u(3))) for x in range(int(bx - u(6)), int(bx + u(7)))]
             L.s.color((150, 40, 50), band)
-        L.at(d + 1.0, hat)
+        L.at(d + 1.0, hat, head=True)
     elif style == "bandana":
         def band():
             k = L.mat()
@@ -382,7 +421,7 @@ def draw_head_wear(L, j, style):
             knot = head + v(0, 4.5, -HEAD_R)
             L.capsule(k, knot, knot + v(-1.5, -5.5, -2.5), 2.4, 1.6)
             L.capsule(k, knot, knot + v(1.5, -6.5, -1.5), 2.4, 1.6)
-        L.at(d + 0.9, band)
+        L.at(d + 0.9, band, head=True)
     elif style == "cap":
         def cap():
             k = L.mat()
@@ -390,7 +429,7 @@ def draw_head_wear(L, j, style):
             visor = L.mat(dark=True)
             front = head + v(0, 3.6, HEAD_R + 3.2)
             L.capsule(visor, head + v(0, 3.6, HEAD_R * 0.6), front, 6.0, 5.0)
-        L.at(d + 1.0, cap)
+        L.at(d + 1.0, cap, head=True)
     elif style == "circlet":
         def circlet():
             pts = []
@@ -403,7 +442,7 @@ def draw_head_wear(L, j, style):
             gem = L.p(head + v(0, 3.4, HEAD_R))
             if gem[2] > hd:
                 L.s.color((90, 200, 240), [(int(gem[0]), int(gem[1]))])
-        L.at(d + 1.2, circlet)
+        L.at(d + 1.2, circlet, head=True)
 
 
 # MARK: - Tops
@@ -667,9 +706,19 @@ def draw_cape(L, j, style, wind, sway):
 def draw_tool_sprite(view, j, tool, level):
     """The tool on its own Sprite, with its own outline; returns (image, is in front of the body)."""
     from rig_hero import COLORS, Painter, draw_tool
-    P = Painter(0, dict(COLORS))
+
+    class ScaledPainter(Painter):
+        def p(self, point):
+            x, y, d = view.project(shorten(point))
+            k = PROFILE["scale"]
+            return FW / 2 + (x - RIG_W / 2) * k, PROFILE["ground"] + (y - RIG_GROUND) * k, d
+
+        def capsule(self, key, a, b, wa, wb):
+            Painter.capsule(self, key, a, b, wa * PROFILE["scale"], wb * PROFILE["scale"])
+
+    P = ScaledPainter(0, dict(COLORS))
     P.view = view
-    P.s = Sprite(CELL_W, CELL_H)
+    P.s = Sprite(FW, FH)
     ha = j["hand_r"]
     draw_tool(P, tool, level, ha, j["tool_dir"])
     front = depth_of(view, ha + j["tool_dir"] * 8) > depth_of(view, j["chest"])
@@ -685,7 +734,7 @@ def frame_poses(kind):
 
 
 def layer_for(slot, style, view, j, female):
-    L = Layer(view, BIAS[slot])
+    L = Layer(view, BIAS[slot], j)
     wind, sway = j["wind"], j["sway"]
     if slot == "body":
         draw_body(L, j, female)
@@ -724,17 +773,17 @@ def build_sheets():
         for female in (False, True):
             prefix = f"hero_{'f' if female else 'm'}_{kind}_"
             for slot, style in all_layers():
-                tint = np.zeros((CELL_H * 8, CELL_W * cols, 4), np.uint8)
+                tint = np.zeros((FH * 8, FW * cols, 4), np.uint8)
                 fx = np.zeros_like(tint)
                 z = np.zeros_like(tint)
                 for d in range(8):
                     view = View(d)
                     for c, j in enumerate(poses):
                         a, b, zz = layer_for(slot, style, view, j, female)
-                        ys, xs = d * CELL_H, c * CELL_W
-                        tint[ys:ys + CELL_H, xs:xs + CELL_W] = a
-                        fx[ys:ys + CELL_H, xs:xs + CELL_W] = b
-                        z[ys:ys + CELL_H, xs:xs + CELL_W] = zz
+                        ys, xs = d * FH, c * FW
+                        tint[ys:ys + FH, xs:xs + FW] = a
+                        fx[ys:ys + FH, xs:xs + FW] = b
+                        z[ys:ys + FH, xs:xs + FW] = zz
                 if not (tint[..., 3].any() or fx[..., 3].any()):
                     continue
                 name = prefix + f"{slot}_{style}"
@@ -745,7 +794,7 @@ def build_sheets():
                 Image.fromarray(z).save(os.path.join(OUT, name + "_z.png"))
     # The tools, drawn once for both bodies: 3 tools x 3 levels x 8 frames per direction.
     poses = frame_poses("attack")
-    back = np.zeros((CELL_H * 8, CELL_W * STRIKE * 9, 4), np.uint8)
+    back = np.zeros((FH * 8, FW * STRIKE * 9, 4), np.uint8)
     front = np.zeros_like(back)
     for d in range(8):
         view = View(d)
@@ -755,7 +804,7 @@ def build_sheets():
                     img, in_front = draw_tool_sprite(view, j, tool, level)
                     col = (t * 3 + level) * STRIKE + f
                     target = front if in_front else back
-                    target[d * CELL_H:(d + 1) * CELL_H, col * CELL_W:(col + 1) * CELL_W] = np.array(img)
+                    target[d * FH:(d + 1) * FH, col * FW:(col + 1) * FW] = np.array(img)
     Image.fromarray(back).save(os.path.join(OUT, "hero_tool_back.png"))
     Image.fromarray(front).save(os.path.join(OUT, "hero_tool_front.png"))
 
@@ -764,7 +813,7 @@ def build_sheets():
 
 def compose(view, j, look, female):
     """Stacks the layers of one look like HeroArt.sheet does in Swift; look maps slot -> (style, colour)."""
-    h, w = CELL_H, CELL_W
+    h, w = FH, FW
     out = np.zeros((h, w, 4), np.uint8)
     zbuf = np.full((h, w), -1, np.int64)
     owner = np.full((h, w), -1, np.int64)
@@ -816,7 +865,7 @@ LOOKS = [
 
 def preview():
     zoom = 3
-    sheet = Image.new("RGBA", (CELL_W * 8 * zoom, CELL_H * len(LOOKS) * zoom), (255, 255, 255, 255))
+    sheet = Image.new("RGBA", (FW * 8 * zoom, FH * len(LOOKS) * zoom), (255, 255, 255, 255))
     for row, (female, look) in enumerate(LOOKS):
         for d in range(8):
             j = pose("walk", (d * 0.125) % 1)
@@ -824,7 +873,7 @@ def preview():
             mapped["skin"] = look["skin"]
             mapped["face"] = (look["face"][0], look["hair"][1])
             img = compose(View(d), j, mapped, female)
-            sheet.alpha_composite(img.resize((CELL_W * zoom, CELL_H * zoom), Image.NEAREST), (d * CELL_W * zoom, row * CELL_H * zoom))
+            sheet.alpha_composite(img.resize((FW * zoom, FH * zoom), Image.NEAREST), (d * FW * zoom, row * FH * zoom))
     sheet.save("/tmp/hero_rig_preview.png")
 
 

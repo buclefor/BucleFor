@@ -1,3 +1,4 @@
+import CoreMotion
 import SwiftUI
 import UIKit
 
@@ -70,6 +71,10 @@ final class AppDelegate: NSObject, UIApplicationDelegate {
 final class RotatingHostController: UIViewController {
     private let content: UIViewController
     private var wanted: UIInterfaceOrientation = .portrait
+    /// Reads which way is down from the accelerometer, because inside some host apps the system never
+    /// reports the device turning.
+    private let motion = CMMotionManager()
+    private var sensed: UIInterfaceOrientation?
 
     init(content: UIViewController) {
         self.content = content
@@ -87,20 +92,50 @@ final class RotatingHostController: UIViewController {
         UIDevice.current.beginGeneratingDeviceOrientationNotifications()
         NotificationCenter.default.addObserver(self, selector: #selector(update), name: UIDevice.orientationDidChangeNotification, object: nil)
         NotificationCenter.default.addObserver(self, selector: #selector(update), name: Orientation.changed, object: nil)
+        if motion.isAccelerometerAvailable {
+            motion.accelerometerUpdateInterval = 0.2
+            motion.startAccelerometerUpdates(to: .main) { [weak self] data, _ in
+                guard let self = self, let g = data?.acceleration else { return }
+                self.sense(x: g.x, y: g.y, z: g.z)
+            }
+        }
         update()
     }
 
-    deinit { NotificationCenter.default.removeObserver(self) }
+    deinit {
+        motion.stopAccelerometerUpdates()
+        NotificationCenter.default.removeObserver(self)
+    }
+
+    /// Picks the side facing down, with some slack so it does not flicker between two orientations,
+    /// and ignores the phone lying flat.
+    private func sense(x: Double, y: Double, z: Double) {
+        guard abs(z) < 0.8 else { return }
+        let next: UIInterfaceOrientation?
+        if abs(x) > abs(y) + 0.25 {
+            // Gravity toward the right edge: the device is turned with its right side down.
+            next = x > 0 ? .landscapeLeft : .landscapeRight
+        } else if abs(y) > abs(x) + 0.25 {
+            next = y < 0 ? .portrait : nil
+        } else {
+            next = nil
+        }
+        guard let found = next, found != sensed else { return }
+        sensed = found
+        update()
+    }
 
     /// The orientation the game should show, from the chosen mode and the way the device is held.
     private func target(actual: UIInterfaceOrientation) -> UIInterfaceOrientation {
-        let device: UIInterfaceOrientation?
+        var device: UIInterfaceOrientation?
         switch UIDevice.current.orientation {
         case .portrait: device = .portrait
         case .landscapeLeft: device = .landscapeRight
         case .landscapeRight: device = .landscapeLeft
         default: device = nil
         }
+        // The accelerometer wins: it works even where the system keeps saying portrait.
+        if let sensed = sensed { device = sensed }
         switch Orientation.mode {
         case .automatic:
             return device ?? (wanted == .unknown ? actual : wanted)
@@ -116,8 +151,9 @@ final class RotatingHostController: UIViewController {
     /// Clockwise turn of the content relative to the device held upright, in quarter turns.
     private func quarterTurns(_ orientation: UIInterfaceOrientation) -> Int {
         switch orientation {
-        case .landscapeRight: return -1
-        case .landscapeLeft: return 1
+        // Home button on the right: the device turned a quarter anticlockwise, so the content turns clockwise.
+        case .landscapeRight: return 1
+        case .landscapeLeft: return -1
         case .portraitUpsideDown: return 2
         default: return 0
         }
