@@ -301,7 +301,7 @@ struct SavesView: View {
                         ForEach(model.saves) { save in
                             HStack(spacing: 12) {
                                 if let image = HeroArt.preview(save.appearance, direction: 0) {
-                                    Image(uiImage: image).interpolation(.none).resizable().frame(width: 33, height: 45)
+                                    Image(uiImage: image).interpolation(.none).resizable().frame(width: 48, height: 48)
                                         .background(Bevel.slot)
                                 }
                                 VStack(alignment: .leading, spacing: 4) {
@@ -380,7 +380,7 @@ struct NewGameView: View {
                     PixelText("Character", size: 18, color: PixelStyle.ink, shadow: false)
                     ZStack {
                         if let preview = preview {
-                            Image(uiImage: preview).interpolation(.none).resizable().frame(width: 110, height: 150)
+                            Image(uiImage: preview).interpolation(.none).resizable().frame(width: 160, height: 160)
                         }
                     }
                     .frame(width: 170, height: 170)
@@ -393,30 +393,11 @@ struct NewGameView: View {
                     ScrollView {
                         VStack(alignment: .leading, spacing: 8) {
                             row("Name") { PixelField(placeholder: "Hero name", text: $look.name, width: 220) }
-                            row("Body") {
-                                HStack(spacing: 6) {
-                                    PixelButton(title: "Male", kind: look.female ? .normal : .accent, width: 80, height: 30) { look.female = false }
-                                    PixelButton(title: "Female", kind: look.female ? .accent : .normal, width: 80, height: 30) { look.female = true }
-                                }
-                            }
-                            row("Skin") {
-                                colorPicker(look.skinColor, previous: { look.skin -= 1 }, next: { look.skin += 1 })
-                            }
                             ForEach(LookSlot.allCases) { slot in
                                 row(slot.title) {
-                                    VStack(alignment: .leading, spacing: 4) {
-                                        HStack(spacing: 6) {
-                                            PixelButton(title: "<", width: 32, height: 28) { look.setStyle(look.style(of: slot) - 1, of: slot) }
-                                            PixelText(look.styleName(of: slot), size: 12, color: PixelStyle.ink, shadow: false)
-                                                .frame(width: 112)
-                                            PixelButton(title: ">", width: 32, height: 28) { look.setStyle(look.style(of: slot) + 1, of: slot) }
-                                        }
-                                        if !slot.palette.isEmpty {
-                                            colorPicker(look.color(of: slot),
-                                                        previous: { look.setColor(look.colorIndex(of: slot) - 1, of: slot) },
-                                                        next: { look.setColor(look.colorIndex(of: slot) + 1, of: slot) })
-                                        }
-                                    }
+                                    colorPicker(look.color(of: slot),
+                                                previous: { look.setColor(look.colorIndex(of: slot) - 1, of: slot) },
+                                                next: { look.setColor(look.colorIndex(of: slot) + 1, of: slot) })
                                 }
                             }
                             row("Save name") { PixelField(placeholder: "My island", text: $saveName, width: 220) }

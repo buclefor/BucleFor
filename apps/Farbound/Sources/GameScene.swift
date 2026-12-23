@@ -76,7 +76,7 @@ final class GameScene: SKScene {
     private let world = SKNode()
     private let cameraNode = SKCameraNode()
 
-    // Hero: 8 rows of directions (0 faces the camera, 2 faces right), columns breathing 0-7 and walk 8-19.
+    // Hero: 8 rows of directions (0 faces the camera, 2 faces right), columns breathing 0-3 and walk 4-11.
     private static let heroSize = CGSize(width: HeroArt.frameWidth, height: HeroArt.frameHeight)
     private static let attackFrameCount = HeroArt.attackFrames
     /// When each of the eight strike frames starts; the blow lands at the start of frame 4.
@@ -85,22 +85,12 @@ final class GameScene: SKScene {
     private static let attackLength: CGFloat = 0.37
     private let hero = SKNode()
     private let heroBody = SKSpriteNode()
-    /// The tool, drawn behind or in front of the body depending on the frame.
-    private let toolBack = SKSpriteNode()
-    private let toolFront = SKSpriteNode()
     private let heroFrames: [[SKTexture]] = (0..<8).map {
         Art.frames("hero", frameWidth: CGFloat(HeroArt.frameWidth), frameHeight: CGFloat(HeroArt.frameHeight), row: $0)
     }
-    /// Attack frames: [direction][8 strike frames].
+    /// Attack frames, tool in hand: [direction][8 strike frames for each tool and level].
     private let attackFrames: [[SKTexture]] = (0..<8).map {
         Art.frames("hero_attack", frameWidth: CGFloat(HeroArt.frameWidth), frameHeight: CGFloat(HeroArt.frameHeight), row: $0)
-    }
-    /// Tool frames: [direction][8 strike frames for each tool and level].
-    private let toolBackFrames: [[SKTexture]] = (0..<8).map {
-        Art.frames("hero_tool_back", frameWidth: CGFloat(HeroArt.frameWidth), frameHeight: CGFloat(HeroArt.frameHeight), row: $0)
-    }
-    private let toolFrontFrames: [[SKTexture]] = (0..<8).map {
-        Art.frames("hero_tool_front", frameWidth: CGFloat(HeroArt.frameWidth), frameHeight: CGFloat(HeroArt.frameHeight), row: $0)
     }
     private let slashFrames: [[SKTexture]] = (0..<8).map { Art.frames("slash", frameWidth: 96, frameHeight: 96, row: $0) }
     private var attackClock: CGFloat = 1
@@ -236,10 +226,10 @@ final class GameScene: SKScene {
         stall.zPosition = depth(shopPosition.y)
         world.addChild(stall)
         // The merchant stands beside the stall, in front of it, so the awning never hides them.
-        // Drawn with the hero's own skeleton, so it shares the hero's frame size and ground line.
-        let merchantFrames = Art.frames("merchant", frameWidth: CGFloat(HeroArt.frameWidth), frameHeight: CGFloat(HeroArt.frameHeight))
+        // 44 x 60 frames with the soles 5 pixels above the bottom (tools/build_creatures.py).
+        let merchantFrames = Art.frames("merchant", frameWidth: 44, frameHeight: 60)
         let merchant = SKSpriteNode(texture: merchantFrames.first)
-        merchant.anchorPoint = CGPoint(x: 0.5, y: CGFloat(HeroArt.footRow) / CGFloat(HeroArt.frameHeight))
+        merchant.anchorPoint = CGPoint(x: 0.5, y: 5.0 / 60)
         merchant.position = CGPoint(x: shopPosition.x + 34, y: shopPosition.y - 6)
         merchant.zPosition = depth(merchant.position.y)
         merchant.run(.repeatForever(.animate(with: merchantFrames, timePerFrame: 0.3)))
@@ -256,16 +246,8 @@ final class GameScene: SKScene {
         shadow.position = CGPoint(x: 0, y: 1)
         shadow.setScale(1.2)
         hero.addChild(shadow)
-        for node in [toolBack, heroBody, toolFront] {
-            node.anchorPoint = CGPoint(x: 0.5, y: CGFloat(HeroArt.footRow) / CGFloat(HeroArt.frameHeight))
-            node.size = GameScene.heroSize
-        }
-        toolBack.zPosition = -0.01
-        toolFront.zPosition = 0.01
-        toolBack.isHidden = true
-        toolFront.isHidden = true
-        heroBody.addChild(toolBack)
-        heroBody.addChild(toolFront)
+        heroBody.anchorPoint = CGPoint(x: 0.5, y: CGFloat(HeroArt.footRow) / CGFloat(HeroArt.frameHeight))
+        heroBody.size = GameScene.heroSize
         hero.addChild(heroBody)
         hero.position = isWalkable(state.heroPosition) ? state.heroPosition : spawnPoint
         world.addChild(hero)
@@ -456,24 +438,15 @@ final class GameScene: SKScene {
             attackClock += dt
             let frame = GameScene.attackTimes.lastIndex { $0 <= attackClock } ?? 0
             let row = attackFrames[facing]
-            heroBody.texture = row[min(row.count - 1, frame)]
-            let toolColumn = attackColumn + frame
-            let back = toolBackFrames[facing]
-            let front = toolFrontFrames[facing]
-            toolBack.texture = toolColumn < back.count ? back[toolColumn] : nil
-            toolFront.texture = toolColumn < front.count ? front[toolColumn] : nil
-            toolBack.isHidden = false
-            toolFront.isHidden = false
+            heroBody.texture = row[min(row.count - 1, attackColumn + frame)]
         } else {
-            toolBack.isHidden = true
-            toolFront.isHidden = true
             if moved > 0.15 {
-                // Twelve frames over one full stride (two steps).
-                heroBody.texture = heroFrames[facing][HeroArt.idleFrames + Int(walkDistance / 1.8) % 12]
+                // Eight frames over one full stride (two steps).
+                heroBody.texture = heroFrames[facing][HeroArt.idleFrames + Int(walkDistance / 5.5) % HeroArt.walkFrames]
                 idleClock = 0
             } else {
                 idleClock += dt
-                heroBody.texture = heroFrames[facing][Int(idleClock * 5) % HeroArt.idleFrames]
+                heroBody.texture = heroFrames[facing][Int(idleClock * 2.5) % HeroArt.idleFrames]
             }
         }
         hero.zPosition = depth(hero.position.y)
