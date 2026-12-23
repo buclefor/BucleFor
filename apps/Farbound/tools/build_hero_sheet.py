@@ -1,7 +1,6 @@
 """The hero from Rafa's own sprite sheet (tools/source/rafa_hero_sheet.png, 8 rows x 8 frames of 50 x 50).
 
-His rows are: down, down-left, left, up-left, up, up-right, right, down-right. The right-hand rows are made by
-mirroring the left-hand ones, so the hero looks the same whichever way he turns. Breathing, and strikes with
+His rows are: down, down-left, left, up-left, up, up-right, right, down-right, each used as drawn. Breathing, and strikes with
 every tool and level, are built from his frames: an arm and the tool sweep round his standing frame.
 
 Writes into Resources/:
@@ -28,8 +27,9 @@ IDLE, WALK, STRIKE = 4, 8, 8
 TOOLS = ("pickaxe", "axe", "sword")   # the order of Tool in World.swift
 INK = (36, 18, 22)
 
-# Game direction (0 down, clockwise to 7 down-left, 2 = right) -> (source row, mirrored).
-ROWS = {0: (0, False), 1: (1, True), 2: (2, True), 3: (3, True), 4: (4, False), 5: (3, False), 6: (2, False), 7: (1, False)}
+# Game direction (0 down, clockwise to 7 down-left, 2 = right) -> (source row, mirrored). Every direction
+# uses Rafa's own row for it, untouched.
+ROWS = {0: (0, False), 1: (7, False), 2: (6, False), 3: (5, False), 4: (4, False), 5: (3, False), 6: (2, False), 7: (1, False)}
 
 # Recolour groups for the creator (stored in the red channel of the mask sheets).
 GROUPS = dict(none=0, hair=1, skin=2, tunic=3, cape=4, pants=5)
