@@ -143,12 +143,18 @@ jobs:
         run: |
           set -euo pipefail
           TAG="build${{ github.run_number }}"
+          # A re-run of failed jobs keeps the run number: replace the files of that release instead.
+          if gh release view "$TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            gh release upload "$TAG" dist/*.ipa --repo "$GITHUB_REPOSITORY" --clobber
+            gh release edit "$TAG" --repo "$GITHUB_REPOSITORY" --latest
+          else
           gh release create "$TAG" dist/*.ipa \
             --repo "$GITHUB_REPOSITORY" \
             --target "$GITHUB_SHA" \
             --title "Apps (build ${{ github.run_number }})" \
             --notes "Built from ${GITHUB_SHA::7}: ${{ github.event.head_commit.message || 'manual run' }}" \
             --latest
+          fi
           for ipa in dist/*.ipa; do
             echo "Direct download: https://github.com/${GITHUB_REPOSITORY}/releases/latest/download/$(basename "$ipa")" >> "$GITHUB_STEP_SUMMARY"
           done
