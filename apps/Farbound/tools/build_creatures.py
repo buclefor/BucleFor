@@ -21,9 +21,40 @@ PAD = 4
 INK = (34, 22, 36)
 
 
+class PaddedSprite(Sprite):
+    """A Sprite with PAD empty pixels on every side, so the outline round a shape that reaches the edge of
+    the drawing area is never clipped. Coordinates stay those of the inner area."""
+
+    def __init__(self, w, h):
+        super().__init__(w + 2 * PAD, h + 2 * PAD)
+
+    @staticmethod
+    def _shift(pts):
+        return [(x + PAD, y + PAD) for x, y in pts]
+
+    def poly(self, name, pts):
+        super().poly(name, self._shift(pts))
+
+    def line(self, name, pts, width=1):
+        super().line(name, self._shift(pts), width)
+
+    def ellipse(self, name, box):
+        x0, y0, x1, y1 = box
+        super().ellipse(name, (x0 + PAD, y0 + PAD, x1 + PAD, y1 + PAD))
+
+    def px(self, name, points):
+        super().px(name, self._shift(points))
+
+    def shade(self, offset, points):
+        super().shade(offset, self._shift(points))
+
+    def color(self, rgb, points):
+        super().color(rgb, self._shift(points))
+
+
 class Painter:
     def __init__(self, w, h):
-        self.s = Sprite(w, h)
+        self.s = PaddedSprite(w, h)
         self.n = 0
 
     def mat(self, color, steps=5):
@@ -88,7 +119,7 @@ def slime(f):
     cx, cy = 13, base - ry
     body = p.mat((120, 214, 110), 5)
     p.s.ellipse(body, (cx - rx, cy - ry, cx + rx, base + ry * 0.15))
-    p.s.mat[int(base) + 1:, :][p.s.mat[int(base) + 1:, :] == p.s.index[body]] = -1
+    p.s.mat[int(base) + 1 + PAD:, :][p.s.mat[int(base) + 1 + PAD:, :] == p.s.index[body]] = -1
     core = p.ellipse((80, 170, 90), cx + 1, cy + ry * 0.35, rx * 0.45, ry * 0.4, 4)
     # Shine and eyes.
     p.px((255, 255, 255), [(cx - rx * 0.5, cy - ry * 0.5), (cx - rx * 0.5 + 1, cy - ry * 0.5), (cx - rx * 0.5, cy - ry * 0.5 + 1)])
@@ -241,7 +272,10 @@ def enemy_sheet(name):
     w, h = frame_size(name)
     sheet = Image.new("RGBA", ((w + 2 * PAD) * FRAMES, h + 2 * PAD))
     for f in range(FRAMES):
-        sheet.paste(ENEMIES[name](f), (f * (w + 2 * PAD) + PAD, PAD))
+        frame = ENEMIES[name](f)
+        alpha = np.array(frame)[..., 3] > 0
+        assert not (alpha[0].any() or alpha[-1].any() or alpha[:, 0].any() or alpha[:, -1].any()), f"{name} frame {f} is cut"
+        sheet.paste(frame, (f * (w + 2 * PAD), 0))
     return sheet
 
 
