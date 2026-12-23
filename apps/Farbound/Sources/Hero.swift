@@ -32,7 +32,7 @@ enum LookSlot: String, CaseIterable, Identifiable {
             return [("none", "Nothing"), ("hood", "Hood"), ("hat", "Hat"), ("bandana", "Bandana"), ("cap", "Cap"), ("circlet", "Circlet")]
         case .top:
             return [("tunic", "Tunic"), ("tshirt", "T-shirt"), ("tank", "Tank top"), ("vest", "Vest"), ("sweater", "Sweater"),
-                    ("bikini", "Bikini top"), ("armor", "Armor"), ("bare", "Nothing")]
+                    ("bikini", "Bikini top"), ("armor", "Armor"), ("bare", "Nothing"), ("coat", "Long coat")]
         case .bottom:
             return [("pants", "Pants"), ("shorts", "Shorts"), ("skirt", "Skirt"), ("longskirt", "Long skirt"),
                     ("trunks", "Swim trunks"), ("bikini", "Bikini")]
@@ -196,45 +196,72 @@ struct Appearance: Codable, Equatable {
 
 /// Stacks the paper-doll layers of the character sheets, tinted with the player's colours, and outlines them.
 ///
-/// The art (tools/build_hero.py) paints the bare body and every style of every slot in light grey on its
-/// own sheet, plus an "_fx" sheet for the bits that keep their colour (eyes, buckles, tools).
+/// The art (tools/build_hero_rig.py) paints the bare body and every style of every slot in light grey on
+/// its own sheet, an "_fx" sheet for the bits that keep their colour (eyes, buckles, metal), and a "_z"
+/// sheet with each pixel's depth (red = high byte, green = low byte). Layers are stacked pixel by pixel,
+/// the nearest wins, so an arm can pass in front of the coat in one frame and behind it in the next.
 enum HeroArt {
-    static let frame = 48
+    /// Frame size in pixels; the art has twice the detail of the world, so this is 36 x 50 points.
+    static let frameWidth = 72
+    static let frameHeight = 100
+    static let walkColumns = 20       // 8 breathing + 12 walking
+    static let idleFrames = 8
+    static let attackFrames = 8
     private static let grey: CGFloat = 234
-    private static let outline: (UInt8, UInt8, UInt8) = (34, 24, 38)
+    private static let outline: (UInt8, UInt8, UInt8) = (34, 22, 36)
 
-    /// Bottom to top. Each layer has a file suffix and the colour it is tinted with (nil = fixed colours only).
-    private static func layers(for look: Appearance) -> [(String, Appearance.RGB?)] {
+    /// Each layer has a file suffix and the colour it is tinted with.
+    private static func layers(for look: Appearance) -> [(String, Appearance.RGB)] {
         func file(_ slot: LookSlot) -> String { "\(slot.rawValue)_\(slot.styles[look.style(of: slot)].file)" }
         return [
             ("body_base", look.skinColor),
             (file(.bottom), look.color(of: .bottom)),
             (file(.shoes), look.color(of: .shoes)),
             (file(.top), look.color(of: .top)),
-            ("gear_base", nil),
             (file(.cape), look.color(of: .cape)),
             (file(.hair), look.color(of: .hair)),
             (file(.face), look.color(of: .hair)),
             (file(.head), look.color(of: .head)),
-            ("tool_base", nil),
         ]
     }
 
-    /// Sheet kinds: "walk" (8 rows x 12 frames) and "attack" (8 rows x 54 frames).
+    /// Sheet kinds: "walk" (8 rows x 20 frames) and "attack" (8 rows x 8 frames).
     static func sheet(_ kind: String, for look: Appearance) -> CGImage? {
         let prefix = "hero_\(look.female ? "f" : "m")_\(kind)_"
-        guard let base = UIImage(named: prefix + "body_base")?.cgImage else { return nil }
+        guard let base = image(prefix + "body_base_z") else { return nil }
         let width = base.width
         let height = base.height
-        var out = [UInt8](repeating: 0, count: width * height * 4)
-        for (name, tint) in layers(for: look) {
-            if let tint = tint, let image = UIImage(named: prefix + name)?.cgImage {
-                stack(pixels(of: image, width: width, height: height), onto: &out, tint: tint)
-            }
-            if let image = UIImage(named: prefix + name + "_fx")?.cgImage {
-                stack(pixels(of: image, width: width, height: height), onto: &out, tint: nil)
+        let count = width * height
+        var out = [UInt8](repeating: 0, count: count * 4)
+        var depth = [Int32](repeating: -1, count: count)
+        var owner = [Int8](repeating: -1, count: count)
+        for (index, (name, tint)) in layers(for: look).enumerated() {
+            guard let zImage = image(prefix + name + "_z") else { continue }
+            let z = pixels(of: zImage, width: width, height: height)
+            let factors = (tint.0 / grey, tint.1 / grey, tint.2 / grey)
+            for (suffix, tinted) in [("", true), ("_fx", false)] {
+                guard let layerImage = image(prefix + name + suffix) else { continue }
+                let layer = pixels(of: layerImage, width: width, height: height)
+                for p in 0..<count where layer[p * 4 + 3] > 0 {
+                    let d = Int32(z[p * 4]) << 8 | Int32(z[p * 4 + 1])
+                    guard d >= depth[p] else { continue }
+                    depth[p] = d
+                    owner[p] = Int8(index)
+                    let i = p * 4
+                    if tinted {
+                        out[i] = UInt8(min(255, CGFloat(layer[i]) * factors.0))
+                        out[i + 1] = UInt8(min(255, CGFloat(layer[i + 1]) * factors.1))
+                        out[i + 2] = UInt8(min(255, CGFloat(layer[i + 2]) * factors.2))
+                    } else {
+                        out[i] = layer[i]
+                        out[i + 1] = layer[i + 1]
+                        out[i + 2] = layer[i + 2]
+                    }
+                    out[i + 3] = 255
+                }
             }
         }
+        addInnerLines(&out, depth: depth, owner: owner, width: width, height: height)
         addOutline(&out, width: width, height: height)
         let data = Data(out) as CFData
         guard let provider = CGDataProvider(data: data) else { return nil }
@@ -244,21 +271,32 @@ enum HeroArt {
                        provider: provider, decode: nil, shouldInterpolate: false, intent: .defaultIntent)
     }
 
-    private static func stack(_ layer: [UInt8], onto out: inout [UInt8], tint: Appearance.RGB?) {
-        let factors = tint.map { ($0.0 / grey, $0.1 / grey, $0.2 / grey) } ?? (1, 1, 1)
-        var i = 0
-        let count = layer.count
-        while i < count {
-            let alpha = layer[i + 3]
-            if alpha > 0 {
-                if alpha == 255 || out[i + 3] == 0 {
-                    out[i] = UInt8(min(255, CGFloat(layer[i]) * factors.0))
-                    out[i + 1] = UInt8(min(255, CGFloat(layer[i + 1]) * factors.1))
-                    out[i + 2] = UInt8(min(255, CGFloat(layer[i + 2]) * factors.2))
-                    out[i + 3] = alpha
+    private static func image(_ name: String) -> CGImage? { UIImage(named: name)?.cgImage }
+
+    /// Darkens a pixel where a layer in front of it begins, like an inked line between the clothes.
+    private static func addInnerLines(_ out: inout [UInt8], depth: [Int32], owner: [Int8], width: Int, height: Int) {
+        var darken = [Bool](repeating: false, count: width * height)
+        for y in 0..<height {
+            for x in 0..<width {
+                let p = y * width + x
+                guard owner[p] >= 0 else { continue }
+                let fx = x % frameWidth
+                let fy = y % frameHeight
+                var neighbours: [Int] = []
+                if fx > 0 { neighbours.append(p - 1) }
+                if fx < frameWidth - 1 { neighbours.append(p + 1) }
+                if fy > 0 { neighbours.append(p - width) }
+                if fy < frameHeight - 1 { neighbours.append(p + width) }
+                for q in neighbours where owner[q] >= 0 && owner[q] != owner[p] && depth[q] > depth[p] + 64 {
+                    darken[p] = true
+                    break
                 }
             }
-            i += 4
+        }
+        for p in 0..<(width * height) where darken[p] {
+            out[p * 4] = UInt8(CGFloat(out[p * 4]) * 0.72)
+            out[p * 4 + 1] = UInt8(CGFloat(out[p * 4 + 1]) * 0.72)
+            out[p * 4 + 2] = UInt8(CGFloat(out[p * 4 + 2]) * 0.72)
         }
     }
 
@@ -271,10 +309,10 @@ enum HeroArt {
                 let p = y * width + x
                 guard !solid[p] else { continue }
                 // Keep the outline inside each frame, never across two neighbouring frames.
-                let fx = x % frame
-                let fy = y % frame
-                let edge = (fx > 0 && solid[p - 1]) || (fx < frame - 1 && solid[p + 1])
-                    || (fy > 0 && solid[p - width]) || (fy < frame - 1 && solid[p + width])
+                let fx = x % frameWidth
+                let fy = y % frameHeight
+                let edge = (fx > 0 && solid[p - 1]) || (fx < frameWidth - 1 && solid[p + 1])
+                    || (fy > 0 && solid[p - width]) || (fy < frameHeight - 1 && solid[p + width])
                 if edge {
                     out[p * 4] = outline.0
                     out[p * 4 + 1] = outline.1
@@ -287,13 +325,17 @@ enum HeroArt {
 
     /// One frame of the walk sheet, for the creator's preview.
     static func preview(_ look: Appearance, direction: Int, column: Int = 0) -> UIImage? {
-        guard let sheet = sheet("walk", for: look),
-              let frame = sheet.cropping(to: CGRect(x: column * HeroArt.frame, y: direction * HeroArt.frame, width: HeroArt.frame, height: HeroArt.frame))
+        guard let sheet = sheet("walk", for: look) else { return nil }
+        return crop(sheet, direction: direction, column: column)
+    }
+
+    static func crop(_ sheet: CGImage, direction: Int, column: Int) -> UIImage? {
+        guard let frame = sheet.cropping(to: CGRect(x: column * frameWidth, y: direction * frameHeight, width: frameWidth, height: frameHeight))
         else { return nil }
         return UIImage(cgImage: frame)
     }
 
-    /// Makes the textures the scene uses: "hero" (walking) and "hero_attack" (swings).
+    /// Makes the textures the scene uses: "hero" (breathing and walking) and "hero_attack" (the strike).
     static func registerTextures(for look: Appearance) {
         if let walk = sheet("walk", for: look) { Art.register(walk, as: "hero") }
         if let attack = sheet("attack", for: look) { Art.register(attack, as: "hero_attack") }

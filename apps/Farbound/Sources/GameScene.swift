@@ -76,17 +76,33 @@ final class GameScene: SKScene {
     private let world = SKNode()
     private let cameraNode = SKCameraNode()
 
-    // Hero: 8 rows of directions (0 faces the camera, 2 faces right), columns idle 0-3 and walk 4-11.
-    private static let heroFrame: CGFloat = 48
-    private static let attackFrameCount = 6
-    /// When each of the six swing frames starts; the blow lands at the start of frame 3.
-    private static let attackTimes: [CGFloat] = [0, 0.04, 0.09, 0.12, 0.19, 0.25]
-    private static let attackLength: CGFloat = 0.31
+    // Hero: 8 rows of directions (0 faces the camera, 2 faces right), columns breathing 0-7 and walk 8-19.
+    // Frames are 72 x 100 pixels of art shown at 36 x 50 points.
+    private static let heroSize = CGSize(width: 36, height: 50)
+    private static let attackFrameCount = HeroArt.attackFrames
+    /// When each of the eight strike frames starts; the blow lands at the start of frame 4.
+    private static let attackTimes: [CGFloat] = [0, 0.04, 0.08, 0.12, 0.15, 0.19, 0.25, 0.31]
+    private static let impactFrame = 4
+    private static let attackLength: CGFloat = 0.37
     private let hero = SKNode()
     private let heroBody = SKSpriteNode()
-    private let heroFrames: [[SKTexture]] = (0..<8).map { Art.frames("hero", frameWidth: 48, frameHeight: 48, row: $0) }
-    /// Attack frames: [direction][6 swing frames for each tool and level].
-    private let attackFrames: [[SKTexture]] = (0..<8).map { Art.frames("hero_attack", frameWidth: 48, frameHeight: 48, row: $0) }
+    /// The tool, drawn behind or in front of the body depending on the frame.
+    private let toolBack = SKSpriteNode()
+    private let toolFront = SKSpriteNode()
+    private let heroFrames: [[SKTexture]] = (0..<8).map {
+        Art.frames("hero", frameWidth: CGFloat(HeroArt.frameWidth), frameHeight: CGFloat(HeroArt.frameHeight), row: $0)
+    }
+    /// Attack frames: [direction][8 strike frames].
+    private let attackFrames: [[SKTexture]] = (0..<8).map {
+        Art.frames("hero_attack", frameWidth: CGFloat(HeroArt.frameWidth), frameHeight: CGFloat(HeroArt.frameHeight), row: $0)
+    }
+    /// Tool frames: [direction][8 strike frames for each tool and level].
+    private let toolBackFrames: [[SKTexture]] = (0..<8).map {
+        Art.frames("hero_tool_back", frameWidth: CGFloat(HeroArt.frameWidth), frameHeight: CGFloat(HeroArt.frameHeight), row: $0)
+    }
+    private let toolFrontFrames: [[SKTexture]] = (0..<8).map {
+        Art.frames("hero_tool_front", frameWidth: CGFloat(HeroArt.frameWidth), frameHeight: CGFloat(HeroArt.frameHeight), row: $0)
+    }
     private let slashFrames: [[SKTexture]] = (0..<8).map { Art.frames("slash", frameWidth: 80, frameHeight: 80, row: $0) }
     private var attackClock: CGFloat = 1
     private var attackColumn = 0
@@ -239,8 +255,17 @@ final class GameScene: SKScene {
         shadow.position = CGPoint(x: 0, y: 1)
         shadow.setScale(1.2)
         hero.addChild(shadow)
-        heroBody.anchorPoint = CGPoint(x: 0.5, y: 3.5 / 48)
-        heroBody.size = CGSize(width: 48, height: 48)
+        // The feet stand 8 pixels above the bottom of the frame.
+        for node in [toolBack, heroBody, toolFront] {
+            node.anchorPoint = CGPoint(x: 0.5, y: 8.0 / CGFloat(HeroArt.frameHeight))
+            node.size = GameScene.heroSize
+        }
+        toolBack.zPosition = -0.01
+        toolFront.zPosition = 0.01
+        toolBack.isHidden = true
+        toolFront.isHidden = true
+        heroBody.addChild(toolBack)
+        heroBody.addChild(toolFront)
         hero.addChild(heroBody)
         hero.position = isWalkable(state.heroPosition) ? state.heroPosition : spawnPoint
         world.addChild(hero)
@@ -431,13 +456,25 @@ final class GameScene: SKScene {
             attackClock += dt
             let frame = GameScene.attackTimes.lastIndex { $0 <= attackClock } ?? 0
             let row = attackFrames[facing]
-            heroBody.texture = row[min(row.count - 1, attackColumn + frame)]
-        } else if moved > 0.15 {
-            heroBody.texture = heroFrames[facing][4 + Int(walkDistance / 4.5) % 8]
-            idleClock = 0
+            heroBody.texture = row[min(row.count - 1, frame)]
+            let toolColumn = attackColumn + frame
+            let back = toolBackFrames[facing]
+            let front = toolFrontFrames[facing]
+            toolBack.texture = toolColumn < back.count ? back[toolColumn] : nil
+            toolFront.texture = toolColumn < front.count ? front[toolColumn] : nil
+            toolBack.isHidden = false
+            toolFront.isHidden = false
         } else {
-            idleClock += dt
-            heroBody.texture = heroFrames[facing][Int(idleClock * 3) % 4]
+            toolBack.isHidden = true
+            toolFront.isHidden = true
+            if moved > 0.15 {
+                // Twelve frames over one full stride (two steps).
+                heroBody.texture = heroFrames[facing][HeroArt.idleFrames + Int(walkDistance / 2.2) % 12]
+                idleClock = 0
+            } else {
+                idleClock += dt
+                heroBody.texture = heroFrames[facing][Int(idleClock * 5) % HeroArt.idleFrames]
+            }
         }
         hero.zPosition = depth(hero.position.y)
 
@@ -530,7 +567,7 @@ final class GameScene: SKScene {
         attackColumn = (tool.index * Tool.maxLevel + level - 1) * GameScene.attackFrameCount
         attackClock = 0
         SoundBank.shared.play(.swing, volume: 0.6)
-        let impactTime = TimeInterval(GameScene.attackTimes[3])
+        let impactTime = TimeInterval(GameScene.attackTimes[GameScene.impactFrame])
         run(.sequence([.wait(forDuration: impactTime), .run { [weak self] in
             guard let self = self else { return }
             if tool == .sword { self.slash() }

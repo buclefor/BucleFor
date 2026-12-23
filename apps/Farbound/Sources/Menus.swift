@@ -301,7 +301,7 @@ struct SavesView: View {
                         ForEach(model.saves) { save in
                             HStack(spacing: 12) {
                                 if let image = HeroArt.preview(save.appearance, direction: 0) {
-                                    Image(uiImage: image).interpolation(.none).resizable().frame(width: 44, height: 44)
+                                    Image(uiImage: image).interpolation(.none).resizable().frame(width: 32, height: 44)
                                         .background(Bevel.slot)
                                 }
                                 VStack(alignment: .leading, spacing: 4) {
@@ -380,7 +380,7 @@ struct NewGameView: View {
                     PixelText("Character", size: 18, color: PixelStyle.ink, shadow: false)
                     ZStack {
                         if let preview = preview {
-                            Image(uiImage: preview).interpolation(.none).resizable().frame(width: 150, height: 150)
+                            Image(uiImage: preview).interpolation(.none).resizable().frame(width: 108, height: 150)
                         }
                     }
                     .frame(width: 170, height: 170)
@@ -482,10 +482,8 @@ struct NewGameView: View {
     private func refreshPreview() {
         // Build the sheet once per look; turning the preview only crops another frame.
         if previewSheet == nil { previewSheet = HeroArt.sheet("walk", for: look) }
-        guard let sheet = previewSheet,
-              let frame = sheet.cropping(to: CGRect(x: 0, y: direction * HeroArt.frame, width: HeroArt.frame, height: HeroArt.frame))
-        else { return }
-        preview = UIImage(cgImage: frame)
+        guard let sheet = previewSheet else { return }
+        preview = HeroArt.crop(sheet, direction: direction, column: 0)
     }
 
     private func start() {
