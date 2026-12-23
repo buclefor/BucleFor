@@ -11,7 +11,8 @@ struct FarboundApp: App {
 
     var body: some Scene {
         WindowGroup {
-            RootView()
+            RotatingHost(content: RootView())
+                .ignoresSafeArea()
                 .onAppear { Orientation.apply(Orientation.mode) }
         }
     }
@@ -63,15 +64,18 @@ struct HUDView: View {
         ZStack {
             VStack(spacing: 0) {
                 HStack(alignment: .top) {
-                    HealthBar(state: state)
+                    HStack(alignment: .top, spacing: 8) {
+                        HealthBar(state: state)
+                        IconButton(image: "ui_bag") { state.open(.inventory) }
+                    }
                     Spacer()
                     VStack(alignment: .trailing, spacing: 6) {
-                        MiniMap(state: state)
-                        HStack(spacing: 6) {
-                            CoinChip(amount: state.count(.coin))
-                            IconButton(image: "ui_bag") { state.open(.inventory) }
+                        HStack(alignment: .top, spacing: 6) {
                             IconButton(image: "ui_gear") { state.open(.options) }
+                            MiniMap(state: state)
                         }
+                        CoinChip(amount: state.count(.coin))
+                        PickupFeed(pickups: state.pickups)
                     }
                 }
                 Spacer()
@@ -123,6 +127,28 @@ struct HUDView: View {
         .animation(.spring(response: 0.25, dampingFraction: 0.7), value: state.station)
         .animation(.easeOut(duration: 0.2), value: state.toast)
         .animation(.easeOut(duration: 0.25), value: state.isDown)
+    }
+}
+
+/// What was just picked up, one line per item, under the minimap.
+struct PickupFeed: View {
+    let pickups: [Pickup]
+
+    var body: some View {
+        VStack(alignment: .trailing, spacing: 4) {
+            ForEach(pickups) { pickup in
+                HStack(spacing: 6) {
+                    PixelText("+\(pickup.amount) \(pickup.item.title)", size: 11)
+                    PixelImage(name: pickup.item.textureName, height: 16)
+                }
+                .padding(.horizontal, 8)
+                .frame(height: 26)
+                .background(Bevel.panel.opacity(0.9))
+                .transition(.move(edge: .trailing).combined(with: .opacity))
+            }
+        }
+        .animation(.spring(response: 0.3, dampingFraction: 0.8), value: pickups)
+        .allowsHitTesting(false)
     }
 }
 

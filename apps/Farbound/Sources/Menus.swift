@@ -83,7 +83,6 @@ final class AppModel: ObservableObject {
 
 struct RootView: View {
     @StateObject private var model = AppModel()
-    @Environment(\.scenePhase) private var scenePhase
     private let autosaveTimer = Timer.publish(every: 30, on: .main, in: .common).autoconnect()
 
     var body: some View {
@@ -102,8 +101,8 @@ struct RootView: View {
         .onAppear { SoundBank.shared.playMusic(for: .meadow, fade: 1.5) }
         // Saves every half a minute, and whenever the app goes to the background.
         .onReceive(autosaveTimer) { _ in model.autosave() }
-        .onChange(of: scenePhase) { phase in
-            if phase != .active { model.autosave() }
+        .onReceive(NotificationCenter.default.publisher(for: UIApplication.willResignActiveNotification)) { _ in
+            model.autosave()
         }
     }
 }

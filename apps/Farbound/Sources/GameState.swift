@@ -56,6 +56,8 @@ final class GameState: ObservableObject {
     @Published var orientationMode = Orientation.mode
     /// A short line shown over the game for a moment, like a hint about a pickaxe that is too weak.
     @Published var toast: String?
+    /// Recent pickups shown under the minimap; the same item picked again soon adds to its line.
+    @Published private(set) var pickups: [Pickup] = []
 
     // Debug switches.
     @Published var godMode = false
@@ -127,6 +129,21 @@ final class GameState: ObservableObject {
         let shown = message
         DispatchQueue.main.asyncAfter(deadline: .now() + 1.8) { [weak self] in
             if self?.toast == shown { self?.toast = nil }
+        }
+    }
+
+    /// Adds a line (or grows the line of the same item) to the pickup list, which fades after a moment.
+    func notePickup(_ item: ItemKind, _ amount: Int) {
+        if let index = pickups.firstIndex(where: { $0.item == item }) {
+            pickups[index].amount += amount
+            pickups[index].stamp = Date()
+        } else {
+            pickups.append(Pickup(item: item, amount: amount, stamp: Date()))
+            if pickups.count > 5 { pickups.removeFirst() }
+        }
+        let stamp = pickups.last { $0.item == item }?.stamp
+        DispatchQueue.main.asyncAfter(deadline: .now() + 2.6) { [weak self] in
+            self?.pickups.removeAll { $0.item == item && $0.stamp == stamp }
         }
     }
 
@@ -295,4 +312,11 @@ final class GameState: ObservableObject {
         health = maxHealth
         toolLevels = [.pickaxe: 1, .axe: 1, .sword: 1]
     }
+}
+
+struct Pickup: Identifiable, Equatable {
+    let id = UUID()
+    let item: ItemKind
+    var amount: Int
+    var stamp: Date
 }

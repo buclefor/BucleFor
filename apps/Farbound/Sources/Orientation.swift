@@ -1,3 +1,4 @@
+import SwiftUI
 import UIKit
 
 /// How the screen turns: follow the device, or stay fixed in landscape or portrait. The choice is remembered.
@@ -34,8 +35,12 @@ enum Orientation {
         }
     }
 
+    /// Posted when the player picks another mode.
+    static let changed = Notification.Name("orientationModeChanged")
+
     static func apply(_ newMode: OrientationMode) {
         UserDefaults.standard.set(newMode.rawValue, forKey: key)
+        NotificationCenter.default.post(name: changed, object: nil)
         guard let scene = UIApplication.shared.connectedScenes.compactMap({ $0 as? UIWindowScene }).first else { return }
         if #available(iOS 16.0, *) {
             scene.windows.first?.rootViewController?.setNeedsUpdateOfSupportedInterfaceOrientations()
@@ -56,4 +61,107 @@ final class AppDelegate: NSObject, UIApplicationDelegate {
     func application(_ application: UIApplication, supportedInterfaceOrientationsFor window: UIWindow?) -> UIInterfaceOrientationMask {
         Orientation.mask
     }
+}
+
+/// Turns the whole interface by hand when the system does not do it itself (for example when the game
+/// runs inside another app that only allows portrait). It compares the way the interface is really
+/// turned with the way it should be and rotates the content by the difference, so touches still land
+/// where they are drawn.
+final class RotatingHostController: UIViewController {
+    private let content: UIViewController
+    private var wanted: UIInterfaceOrientation = .portrait
+
+    init(content: UIViewController) {
+        self.content = content
+        super.init(nibName: nil, bundle: nil)
+    }
+
+    required init?(coder: NSCoder) { fatalError("init(coder:) is not used") }
+
+    override func viewDidLoad() {
+        super.viewDidLoad()
+        view.backgroundColor = .black
+        addChild(content)
+        view.addSubview(content.view)
+        content.didMove(toParent: self)
+        UIDevice.current.beginGeneratingDeviceOrientationNotifications()
+        NotificationCenter.default.addObserver(self, selector: #selector(update), name: UIDevice.orientationDidChangeNotification, object: nil)
+        NotificationCenter.default.addObserver(self, selector: #selector(update), name: Orientation.changed, object: nil)
+        update()
+    }
+
+    deinit { NotificationCenter.default.removeObserver(self) }
+
+    /// The orientation the game should show, from the chosen mode and the way the device is held.
+    private func target(actual: UIInterfaceOrientation) -> UIInterfaceOrientation {
+        let device: UIInterfaceOrientation?
+        switch UIDevice.current.orientation {
+        case .portrait: device = .portrait
+        case .landscapeLeft: device = .landscapeRight
+        case .landscapeRight: device = .landscapeLeft
+        default: device = nil
+        }
+        switch Orientation.mode {
+        case .automatic:
+            return device ?? (wanted == .unknown ? actual : wanted)
+        case .landscape:
+            if let device = device, device.isLandscape { return device }
+            if wanted.isLandscape { return wanted }
+            return actual.isLandscape ? actual : .landscapeRight
+        case .portrait:
+            return .portrait
+        }
+    }
+
+    /// Clockwise turn of the content relative to the device held upright, in quarter turns.
+    private func quarterTurns(_ orientation: UIInterfaceOrientation) -> Int {
+        switch orientation {
+        case .landscapeRight: return -1
+        case .landscapeLeft: return 1
+        case .portraitUpsideDown: return 2
+        default: return 0
+        }
+    }
+
+    @objc private func update() {
+        let actual = view.window?.windowScene?.interfaceOrientation ?? .portrait
+        let next = target(actual: actual)
+        guard next != wanted || view.window == nil else { return }
+        wanted = next
+        UIView.animate(withDuration: 0.3) { self.layoutContent() }
+    }
+
+    override func viewDidLayoutSubviews() {
+        super.viewDidLayoutSubviews()
+        layoutContent()
+    }
+
+    private func layoutContent() {
+        let actual = view.window?.windowScene?.interfaceOrientation ?? .portrait
+        let turns = ((quarterTurns(wanted) - quarterTurns(actual)) % 4 + 4) % 4
+        let size = view.bounds.size
+        let swapped = turns % 2 == 1
+        content.view.transform = .identity
+        content.view.bounds = CGRect(origin: .zero, size: swapped ? CGSize(width: size.height, height: size.width) : size)
+        content.view.center = CGPoint(x: size.width / 2, y: size.height / 2)
+        content.view.transform = CGAffineTransform(rotationAngle: CGFloat(turns) * .pi / 2)
+    }
+
+    override func viewWillTransition(to size: CGSize, with coordinator: UIViewControllerTransitionCoordinator) {
+        super.viewWillTransition(to: size, with: coordinator)
+        coordinator.animate(alongsideTransition: { _ in self.layoutContent() }, completion: { _ in self.update() })
+    }
+}
+
+/// The SwiftUI side of RotatingHostController.
+struct RotatingHost<Content: View>: UIViewControllerRepresentable {
+    let content: Content
+
+    func makeUIViewController(context: Context) -> RotatingHostController {
+        let hosting = UIHostingController(rootView: content)
+        hosting.view.backgroundColor = .clear
+        return RotatingHostController(content: hosting)
+    }
+
+    func updateUIViewController(_ controller: RotatingHostController, context: Context) {}
 }

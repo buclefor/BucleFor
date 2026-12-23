@@ -804,6 +804,7 @@ final class GameScene: SKScene {
             drops.removeAll { $0 === drop }
             drop.node.removeFromParent()
             state.add(drop.item)
+            state.notePickup(drop.item, 1)
             SoundBank.shared.play(drop.item == .coin ? .coin : .pickup, volume: 0.7)
             heroBody.run(.sequence([.scaleY(to: 1.05, duration: 0.04), .scaleY(to: 1, duration: 0.06)]))
         }

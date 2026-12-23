@@ -10,6 +10,8 @@ import numpy as np
 from PIL import Image, ImageDraw, ImageFont
 from scipy import ndimage
 
+import build_world
+
 HERE = os.path.dirname(os.path.abspath(__file__))
 OUT = os.path.join(HERE, "..", "Resources")
 FONT = "/usr/share/fonts/truetype/dejavu/DejaVuSerif-Bold.ttf"
@@ -109,25 +111,6 @@ def logo():
     # A shine line across the middle of the letters.
     paint(m & (yy == top + h // 3) & ((np.arange(W)[None, :] + yy) % 5 != 0), (255, 252, 220))
 
-    # Ribbon with the tagline.
-    ribbon_top = top + h + 6
-    ribbon = np.zeros((H, W), bool)
-    ribbon[ribbon_top:ribbon_top + 10, 18:W - 18] = True
-    for k in range(6):
-        ribbon[ribbon_top + 2 + k // 2:ribbon_top + 12 - k // 2, 12 + k] = True
-        ribbon[ribbon_top + 2 + k // 2:ribbon_top + 12 - k // 2, W - 13 - k] = True
-    paint(ndimage.binary_dilation(ribbon, np.ones((3, 3))) & ~ribbon, OUTLINE)
-    paint(ribbon, (178, 46, 58))
-    paint(ribbon & (yy == ribbon_top), (226, 92, 96))
-    paint(ribbon & (yy == ribbon_top + 9), (120, 28, 42))
-    tag = small_text("ISLANDS BEYOND THE SEA")
-    th, tw = tag.shape
-    tx = (W - tw) // 2
-    ty = ribbon_top + 2
-    tag_full = np.zeros((H, W), bool)
-    tag_full[ty:ty + th, tx:tx + tw] = tag
-    paint(tag_full, (255, 236, 200))
-
     # Sparkles on the gold.
     for x, y in [(pad + w - 6, top + 2), (pad + 10, top + h - 4), (pad + w // 2, top - 2)]:
         for dx, dy in [(0, 0), (1, 0), (-1, 0), (0, 1), (0, -1)]:
@@ -196,14 +179,26 @@ def landscape(W, H):
     glow = ((xx - sx) ** 2 + (yy - sy) ** 2 <= (sr + 4) ** 2) & ~sun & (yy < horizon) & (dither < 0.5)
     px[glow] = (255, 214, 150)
 
-    # Far mountains, two layers.
-    for layer, (color, height, rough, seed) in enumerate([((112, 96, 168), 0.22, 0.05, 1.3), ((86, 74, 140), 0.14, 0.04, 4.1)]):
-        ridge = horizon - H * height * (0.6 + 0.4 * np.sin(xx[0] * 0.021 + seed) * np.cos(xx[0] * 0.009 + seed * 2)) \
-            - H * rough * np.abs(np.sin(xx[0] * 0.07 + seed))
-        mask = (yy >= ridge[None, :].astype(int)) & (yy < horizon)
-        px[mask] = color
-        light = (yy >= ridge[None, :].astype(int)) & (yy < ridge[None, :].astype(int) + 2) & (yy < horizon)
-        px[light] = lerp(color, (255, 200, 170), 0.35)
+    # Far mountains, two layers: lit on the slopes facing the sun, darker and hazier toward their feet.
+    for layer, (color, height, rough, seed) in enumerate([((120, 100, 172), 0.22, 0.05, 1.3), ((88, 76, 142), 0.14, 0.04, 4.1)]):
+        ridge = horizon - H * height * (0.6 + 0.4 * np.sin(xx[0] * 0.021 * 384 / W + seed) * np.cos(xx[0] * 0.009 * 384 / W + seed * 2)) \
+            - H * rough * np.abs(np.sin(xx[0] * 0.07 * 384 / W + seed))
+        ridge_i = ridge.astype(int)
+        mask = (yy >= ridge_i[None, :]) & (yy < horizon)
+        slope = np.gradient(ridge)
+        depth = np.clip((yy - ridge_i[None, :]) / (H * 0.18), 0, 1)
+        lit = np.clip(-slope * (1 if True else 0), -1, 1)[None, :]
+        tone = 0.12 * np.tanh(lit * 2) * (1 - depth) - 0.10 * depth
+        haze = (255, 196, 170)
+        shaded = np.empty((H, W, 3))
+        for c in range(3):
+            target = haze[c] if True else 0
+            shaded[..., c] = color[c] * (1 + tone) + (target - color[c]) * 0.18 * depth
+        dith = BAYER[yy % 4, xx % 4]
+        q = np.clip(np.round(shaded / 6 + (dith[..., None] - 0.5)) * 6, 0, 255).astype(np.uint8)
+        px[mask] = q[mask]
+        light = mask & (yy < ridge_i[None, :] + 3) & (slope[None, :] < 0.2)
+        px[light] = lerp(color, (255, 214, 180), 0.45)
 
     # Sea with lines of light.
     sea = yy >= horizon
@@ -212,10 +207,10 @@ def landscape(W, H):
     sidx = np.minimum((st * len(sea_colors) + BAYER[yy % 4, xx % 4] * 0.9).astype(int), len(sea_colors) - 1)
     for k, color in enumerate(sea_colors):
         px[sea & (sidx == k)] = color
-    for _ in range(W * (H - horizon) // 60):
+    for _ in range(W * (H - horizon) // 240):
         x, y = RNG.integers(0, W - 6), RNG.integers(horizon + 1, H)
         near_sun = abs(x - sx) < sr * (1.2 + (y - horizon) / 30)
-        length = RNG.integers(2, 6)
+        length = RNG.integers(3, 10)
         px[y, x:x + length] = (255, 226, 170) if near_sun else (120, 180, 230)
 
     # Floating islands far away, with tiny trees and waterfalls.
@@ -243,8 +238,19 @@ def landscape(W, H):
     edge = (W * 0.42 + 18 * np.sin(yy[:, 0] * 0.08) + (H - yy[:, 0]) * 0.25).astype(int)
     cliff_top = int(H * 0.72)
     ground = (xx <= edge[:, None]) & (yy >= cliff_top + 8 * np.sin(xx * 0.05) + (xx / W) * 14)
-    px[ground] = (120, 196, 96)
-    px[ground & (BAYER[yy % 4, xx % 4] < 0.25)] = (98, 176, 84)
+    # Grass shaded from a sunlit top to a darker front, with tufts of blades.
+    gt = np.clip((yy - cliff_top) / (H - cliff_top), 0, 1)
+    grass_hi, grass_lo = np.array((150, 214, 104)), np.array((70, 140, 70))
+    shade = grass_hi[None, None, :] * (1 - gt[..., None]) + grass_lo[None, None, :] * gt[..., None]
+    q = np.clip(np.round(shade / 8 + (BAYER[yy % 4, xx % 4][..., None] - 0.5)) * 8, 0, 255).astype(np.uint8)
+    px[ground] = q[ground]
+    for _ in range(W * H // 260):
+        x, y = RNG.integers(2, W - 2), RNG.integers(cliff_top, H - 3)
+        if ground[y, x] and ground[y + 2, x]:
+            base = px[y + 2, x].astype(int)
+            px[y, x] = np.clip(base + 34, 0, 255)
+            px[y + 1, x] = np.clip(base + 16, 0, 255)
+            px[y + 2, x - 1] = np.clip(base - 26, 0, 255)
     rim = ground & ~np.roll(ground, 2, axis=0)
     px[rim] = (170, 226, 120)
     face = (xx > edge[:, None]) & (xx <= edge[:, None] + 10) & (yy >= cliff_top + 10)
@@ -261,8 +267,20 @@ def landscape(W, H):
         for k, (dy, r, color) in enumerate([(size * 1.6, size * 1.1, (50, 120, 76)), (size * 1.9, size * 0.85, (70, 150, 84)), (size * 2.2, size * 0.5, (110, 186, 100))]):
             blob = ((xx - tx) ** 2 + ((yy - (ty - dy)) * 1.15) ** 2) <= r ** 2
             px[blob] = color
-    tree(int(W * 0.08), cliff_top + 22, max(6, H // 22))
-    tree(int(W * 0.25), cliff_top + 14, max(5, H // 28))
+    # Trees, bushes and rocks from the game itself, so the title matches the world.
+    image = Image.fromarray(px, "RGB").convert("RGBA")
+    props = build_world.props()
+    scale = max(1, round(H / 432 * 1.0)) if W >= H else 1
+    placed = [("res_pine", 0.02, 26), ("res_oak", 0.13, 30), ("res_cherry", 0.27, 20), ("res_bush", 0.22, 36),
+              ("res_rock", 0.33, 26), ("res_flowers", 0.09, 44), ("res_mushrooms", 0.31, 40)]
+    for name, fx, dy in placed:
+        sprite = props[name]
+        x = int(W * fx)
+        ground_y = cliff_top + dy * H / 432 + 8 * math.sin(x * 0.05) + (x / W) * 14
+        if not ground[min(H - 1, int(ground_y)), min(W - 1, x + sprite.width // 2)]:
+            continue
+        image.alpha_composite(sprite, (x, int(ground_y) - sprite.height))
+    px = np.array(image.convert("RGB"))
 
     # A soft dark vignette at the bottom so buttons read well.
     fade = np.clip((yy - H * 0.82) / (H * 0.18), 0, 1)
@@ -288,21 +306,26 @@ def cloud(w, h, seed):
 
 
 def main():
-    logo().save(os.path.join(OUT, "title_logo.png"))
-    landscape(384, 216).save(os.path.join(OUT, "title_bg_wide.png"))
-    landscape(216, 384).save(os.path.join(OUT, "title_bg_tall.png"))
+    image = logo()
+    left, top, right, bottom = image.getbbox()
+    image.crop((max(0, left - 2), max(0, top - 2), min(image.width, right + 2), min(image.height, bottom + 2))).save(os.path.join(OUT, "title_logo.png"))
+    for old in ("title_bg_wide.png", "title_bg_tall.png"):
+        if os.path.exists(os.path.join(OUT, old)):
+            os.remove(os.path.join(OUT, old))
+    landscape(768, 432).save(os.path.join(OUT, "title_bg_wide@2x.png"))
+    landscape(432, 768).save(os.path.join(OUT, "title_bg_tall@2x.png"))
     cloud(48, 18, 3).save(os.path.join(OUT, "title_cloud.png"))
     # Preview for checking.
-    preview = landscape(384, 216).convert("RGBA")
-    l = logo()
-    preview.alpha_composite(l, ((384 - l.width) // 2, 30))
-    preview.resize((384 * 3, 216 * 3), Image.NEAREST).save("/tmp/title_preview.png")
-    tall = landscape(216, 384).convert("RGBA")
+    preview = landscape(768, 432).convert("RGBA")
+    l = logo().resize((logo().width * 2, logo().height * 2), Image.NEAREST)
+    preview.alpha_composite(l, ((768 - l.width) // 2, 60))
+    preview.save("/tmp/title_preview.png")
+    tall = landscape(432, 768).convert("RGBA")
     l2 = l.resize((l.width, l.height))
     if l2.width > 210:
         l2 = l2.resize((l.width * 210 // l.width, l.height * 210 // l.width), Image.NEAREST)
-    tall.alpha_composite(l2, ((216 - l2.width) // 2, 60))
-    tall.resize((216 * 3, 384 * 3), Image.NEAREST).save("/tmp/title_preview_tall.png")
+    tall.alpha_composite(l2, ((432 - l2.width) // 2, 120))
+    tall.save("/tmp/title_preview_tall.png")
     print("logo", l.size)
 
 
