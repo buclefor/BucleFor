@@ -15,7 +15,7 @@ enum LookSlot: String, CaseIterable, Identifiable {
         case .top: return "Top"
         case .bottom: return "Bottom"
         case .shoes: return "Shoes"
-        case .cape: return "Back"
+        case .cape: return "Back gear"
         }
     }
 

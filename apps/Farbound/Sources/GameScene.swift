@@ -184,7 +184,7 @@ final class GameScene: SKScene {
     /// Crisp text in the pixel font: drawn large and scaled down so it stays sharp when the camera zooms in.
     static func pixelLabel(_ text: String, size: CGFloat, color: UIColor = .white) -> SKLabelNode {
         let label = SKLabelNode(fontNamed: PixelStyle.fontName)
-        label.text = text
+        label.text = Loc.tr(text)
         label.fontSize = size * 4
         label.fontColor = color
         label.setScale(0.25)

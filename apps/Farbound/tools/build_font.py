@@ -106,6 +106,8 @@ GLYPHS = {
     "x": [".....", ".....", "#...#", ".#.#.", "..#..", ".#.#.", "#...#"],
     "\u00d7": [".....", ".....", "#...#", ".#.#.", "..#..", ".#.#.", "#...#"],
 }
+GLYPHS["\u00bf"] = [row[::-1] for row in GLYPHS["?"][::-1]]   # inverted question mark
+GLYPHS["\u00a1"] = GLYPHS["!"][::-1]                           # inverted exclamation mark
 ACCENTS = {"á": "a", "é": "e", "í": "i", "ó": "o", "ú": "u", "Á": "A", "É": "E", "Í": "I", "Ó": "O", "Ú": "U"}
 
 
@@ -113,7 +115,7 @@ def glyph_name(char):
     return "space" if char == " " else f"uni{ord(char):04X}"
 
 
-def draw(rows, accent=False):
+def draw(rows, accent=False, tilde=False):
     pen = TTGlyphPen(None)
     for r, row in enumerate(rows):
         y_top = (7 - r) * CELL
@@ -126,7 +128,16 @@ def draw(rows, accent=False):
             pen.lineTo((x1, y_top))
             pen.lineTo((x1, y_top - CELL))
             pen.closePath()
-    if accent:
+    if tilde:
+        # A wavy line over the letter (for ñ), two cells high.
+        for c, lift in enumerate((0, 1, 0, 1)):
+            y = 800 + lift * CELL // 2
+            pen.moveTo((c * CELL, y))
+            pen.lineTo((c * CELL, y + CELL // 2))
+            pen.lineTo(((c + 1) * CELL, y + CELL // 2))
+            pen.lineTo(((c + 1) * CELL, y))
+            pen.closePath()
+    elif accent:
         width = max(len(row) for row in rows)
         x = (width // 2) * CELL
         pen.moveTo((x, 900))
@@ -150,12 +161,12 @@ def main():
         elif ch in ACCENTS:
             rows, accent = GLYPHS[ACCENTS[ch]], True
         elif ch in ("ñ", "Ñ"):
-            rows, accent = GLYPHS["n" if ch == "ñ" else "N"], True
+            rows, accent = GLYPHS["n" if ch == "ñ" else "N"], "tilde"
         else:
             rows, accent = GLYPHS[ch], False
         if ch != " ":
             width = max(len(row) for row in rows) + 1
-        glyphs[name] = draw(rows, accent)
+        glyphs[name] = draw(rows, accent == True, tilde=accent == "tilde")
         metrics[name] = (width * CELL, 0)
         cmap[ord(ch)] = name
 

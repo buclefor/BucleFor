@@ -100,7 +100,7 @@ struct PixelText: View {
     }
 
     var body: some View {
-        Text(text)
+        Text(Loc.tr(text))
             .font(PixelStyle.font(size))
             .foregroundColor(color)
             .shadow(color: shadow ? PixelStyle.shadow : .clear, radius: 0, x: size / 10, y: size / 10)
@@ -177,7 +177,7 @@ struct PixelField: View {
     var width: CGFloat = 200
 
     var body: some View {
-        TextField(placeholder, text: $text)
+        TextField(Loc.tr(placeholder), text: $text)
             .font(PixelStyle.font(15))
             .foregroundColor(.white)
             .disableAutocorrection(true)
