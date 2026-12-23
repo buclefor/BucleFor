@@ -183,6 +183,11 @@ def fist(layer, hand, skin):
             px[X, Y] = (*skin, 255)
 
 
+def fits(layer, margin=2):
+    a = np.array(layer)[..., 3] > 0
+    return not (a[:margin].any() or a[-margin:].any() or a[:, :margin].any() or a[:, -margin:].any())
+
+
 def strike_frames(base, direction, tool, level):
     """Eight frames of one swing for one game direction. The body is Rafa's own standing frame, leaning
     into the cut; an arm and the tool sweep round the hero, behind him when he faces away."""
@@ -207,8 +212,16 @@ def strike_frames(base, direction, tool, level):
         dy = int(round(lean * fwd[1] * 0.5))
         frame = Image.fromarray(np.roll(base, (dy, dx), (0, 1)))
         shoulder = pivot + np.array([dx, dy])
-        hand = shoulder + out_dir * 8
-        tool_layer = paste_tool(frame, icon, hand, math.radians(deg))
+        # A swing that would leave the frame (into the ground, mostly) stops short, the way a tool stops
+        # where it meets the ground: the angle is eased towards level until it fits with room for its outline.
+        level_deg = 0.0 if math.cos(math.radians(deg)) >= 0 else 180.0
+        for _ in range(24):
+            out_dir = np.array([math.cos(math.radians(deg)), math.sin(math.radians(deg))])
+            hand = shoulder + out_dir * 8
+            tool_layer = paste_tool(frame, icon, hand, math.radians(deg))
+            if fits(tool_layer):
+                break
+            deg += 5.0 if (level_deg - deg) % 360 < 180 else -5.0
         arm = Image.new("RGBA", frame.size)
         draw_arm(arm, shoulder + out_dir * 2, hand, sleeve, skin)
         # Raised back over the shoulder, or facing away, the tool passes behind the body.
