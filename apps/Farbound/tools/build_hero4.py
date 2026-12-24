@@ -8,7 +8,8 @@ way he faces while the outline stays where it is, so the face (or the back of th
 quarters, with his own pixels, palette and step timing. The sword on his back stays over his right shoulder.
 
 python3 tools/build_hero4.py --preview  -> /tmp/hero4_walk.png (white background) and /tmp/hero4.gif
-python3 tools/build_hero4.py --page DIR -> DIR/walk.png for the test page
+python3 tools/build_hero4.py              -> Resources/hero_walk, hero_attack, their masks and merchant.png
+python3 tools/build_hero4.py --page DIR -> the same, plus DIR/walk.png and DIR/attack.png for the test page
 """
 import math
 import os
@@ -18,6 +19,8 @@ import numpy as np
 from PIL import Image
 from scipy import ndimage
 from scipy.cluster.vq import kmeans2
+
+from build_hero_sheet import OUT, STRIKE, TOOLS, hsv, strike_frames
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 SOURCE = os.path.join(HERE, "source", "rafa_hero4_sheet.png")
@@ -193,6 +196,97 @@ def main():
         Image.fromarray(walk).save(os.path.join(sys.argv[sys.argv.index("--page") + 1], "walk.png"))
     if "--preview" in sys.argv:
         preview(walk)
+    else:
+        attack = write(walk)
+        if "--page" in sys.argv:
+            Image.fromarray(attack).save(os.path.join(sys.argv[sys.argv.index("--page") + 1], "attack.png"))
+
+
+
+
+# MARK: - Creator colours, strikes and the game sheets
+
+GROUPS = dict(none=0, hair=1, skin=2, tunic=3, cape=4, pants=5)
+
+
+def classify(frame):
+    """Which creator colour each pixel follows: brown hair on the head, light skin, red scarf and cape, the
+    grey-blue armour above the hips (tunic) and below them (pants). Gloves, boots, belts and the sword stay."""
+    a = frame[..., 3] > 0
+    groups = np.zeros(a.shape, np.uint8)
+    if not a.any():
+        return groups
+    h, s, v = hsv(frame)
+    ys = np.nonzero(a.any(1))[0]
+    top, bottom = ys[0], ys[-1]
+    yy = np.arange(a.shape[0])[:, None] * np.ones((1, a.shape[1]))
+    head = yy < top + (bottom - top) * 0.5
+    hips = yy >= top + (bottom - top) * 0.74
+    outline = v < 0.16
+    rgb = frame[..., :3].astype(float)
+    red = ((h < 14) | (h > 335)) & (s > 0.5) & (rgb[..., 0] > 100) & (rgb[..., 1] < 0.42 * rgb[..., 0])
+    skin = (h > 8) & (h < 40) & (s > 0.12) & (s < 0.5) & (v > 0.68)
+    grey = (s < 0.3) & ~outline & ~skin
+    brown = (h >= 5) & (h < 45) & (s >= 0.3) & ~skin & ~red & ~outline
+    groups[a & red] = GROUPS["cape"]
+    groups[a & grey & ~head & ~hips] = GROUPS["tunic"]
+    groups[a & grey & hips] = GROUPS["pants"]
+    groups[a & brown & head] = GROUPS["hair"]
+    groups[a & skin] = GROUPS["skin"]
+    return groups
+
+
+def mask_of(sheet):
+    m = np.zeros(sheet.shape, np.uint8)
+    for y in range(0, sheet.shape[0], FH):
+        for x in range(0, sheet.shape[1], FW):
+            m[y:y + FH, x:x + FW, 0] = classify(sheet[y:y + FH, x:x + FW])
+    m[..., 3] = 255
+    return m
+
+
+# The colour each creator slot is drawn in on this hero (the first colour of each list in Hero.swift).
+ORIGINAL = {GROUPS["hair"]: (98, 52, 41), GROUPS["skin"]: (228, 171, 142), GROUPS["tunic"]: (73, 72, 78),
+            GROUPS["cape"]: (156, 50, 51), GROUPS["pants"]: (73, 72, 78)}
+MERCHANT = {GROUPS["hair"]: (150, 150, 160), GROUPS["tunic"]: (88, 50, 110), GROUPS["cape"]: (170, 128, 40),
+            GROUPS["pants"]: (92, 64, 44)}
+GLOVE, ARMOUR = (104, 62, 46), (82, 82, 92)
+
+
+def strikes(walk):
+    """Pickaxe, axe and sword at three levels in every direction: his standing frame leans into the swing
+    while a gloved, armoured arm sweeps the tool round him (behind him when he faces away)."""
+    attack = np.zeros((FH * 8, FW * STRIKE * 9, 4), np.uint8)
+    for d in range(8):
+        stand = walk[d * FH:(d + 1) * FH, :FW]
+        for t, tool in enumerate(TOOLS):
+            for level in range(3):
+                for f, frame in enumerate(strike_frames(stand, d, tool, level, skin=GLOVE, sleeve=ARMOUR)):
+                    col = (t * 3 + level) * STRIKE + f
+                    attack[d * FH:(d + 1) * FH, col * FW:(col + 1) * FW] = frame
+    return attack
+
+
+def merchant(walk):
+    """The merchant: this hero facing the viewer, breathing, in his own colours."""
+    frames = walk[:FH, :IDLE * FW].copy()
+    groups = mask_of(frames)[..., 0]
+    out = frames.astype(float)
+    for g, colour in MERCHANT.items():
+        m = (groups == g) & (frames[..., 3] > 0)
+        out[m, :3] = np.clip(out[m, :3] * np.array(colour) / np.array(ORIGINAL[g]), 0, 255)
+    return out.astype(np.uint8)
+
+
+def write(walk):
+    attack = strikes(walk)
+    check(attack)
+    Image.fromarray(walk).save(os.path.join(OUT, "hero_walk.png"))
+    Image.fromarray(attack).save(os.path.join(OUT, "hero_attack.png"))
+    Image.fromarray(mask_of(walk)).save(os.path.join(OUT, "hero_walk_mask.png"))
+    Image.fromarray(mask_of(attack)).save(os.path.join(OUT, "hero_attack_mask.png"))
+    Image.fromarray(merchant(walk)).save(os.path.join(OUT, "merchant.png"))
+    return attack
 
 
 if __name__ == "__main__":

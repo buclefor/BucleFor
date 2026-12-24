@@ -226,7 +226,7 @@ final class GameScene: SKScene {
         stall.zPosition = depth(shopPosition.y)
         world.addChild(stall)
         // The merchant stands beside the stall, in front of it, so the awning never hides them.
-        // The hero's own sprites in other colours, so it shares the hero's frames (tools/build_hero_sheet.py).
+        // The hero's own sprites in other colours, so it shares the hero's frames (tools/build_hero4.py).
         let merchantFrames = Art.frames("merchant", frameWidth: CGFloat(HeroArt.frameWidth), frameHeight: CGFloat(HeroArt.frameHeight))
         let merchant = SKSpriteNode(texture: merchantFrames.first)
         merchant.anchorPoint = CGPoint(x: 0.5, y: CGFloat(HeroArt.footRow) / CGFloat(HeroArt.frameHeight))

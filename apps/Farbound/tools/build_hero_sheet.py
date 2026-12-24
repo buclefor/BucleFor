@@ -188,7 +188,7 @@ def fits(layer, margin=2):
     return not (a[:margin].any() or a[-margin:].any() or a[:, :margin].any() or a[:, -margin:].any())
 
 
-def strike_frames(base, direction, tool, level):
+def strike_frames(base, direction, tool, level, skin=(243, 184, 97), sleeve=(248, 226, 146)):
     """Eight frames of one swing for one game direction. The body is Rafa's own standing frame, leaning
     into the cut; an arm and the tool sweep round the hero, behind him when he faces away."""
     a = base[..., 3] > 0
@@ -197,7 +197,6 @@ def strike_frames(base, direction, tool, level):
     ang = direction * math.pi / 4
     fwd = np.array([math.sin(ang), math.cos(ang) * 0.6])
     fwd = fwd / (np.linalg.norm(fwd) + 1e-9)
-    skin, sleeve = (243, 184, 97), (248, 226, 146)
     icon = tool_icon(tool, level)
     behind = direction in (3, 4, 5)
     start, end = ARCS[direction]

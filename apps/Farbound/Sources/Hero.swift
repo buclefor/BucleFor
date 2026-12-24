@@ -1,7 +1,7 @@
 import CoreGraphics
 import UIKit
 
-/// A colour the character creator can change on the hero (tools/build_hero_sheet.py marks which pixels
+/// A colour the character creator can change on the hero (tools/build_hero4.py marks which pixels
 /// follow which one, in the red channel of the mask sheets).
 enum LookSlot: Int, CaseIterable, Identifiable {
     case hair = 1, skin, tunic, cape, pants
@@ -21,14 +21,14 @@ enum LookSlot: Int, CaseIterable, Identifiable {
     /// The first colour of each list is the one the sprites are drawn in.
     var palette: [Appearance.RGB] {
         switch self {
-        case .hair: return [(153, 62, 32), (80, 52, 40), (40, 34, 40), (214, 168, 80), (180, 50, 30), (200, 200, 210),
+        case .hair: return [(98, 52, 41), (153, 62, 32), (80, 52, 40), (40, 34, 40), (214, 168, 80), (180, 50, 30), (200, 200, 210),
                             (60, 90, 170), (200, 90, 140), (70, 140, 80)]
-        case .skin: return [(244, 182, 99), (250, 205, 160), (215, 152, 102), (182, 120, 80), (134, 86, 58), (96, 62, 46)]
-        case .tunic: return [(32, 102, 102), (32, 62, 130), (40, 110, 50), (80, 45, 120), (130, 40, 40), (70, 74, 84),
+        case .skin: return [(228, 171, 142), (244, 182, 99), (250, 205, 160), (215, 152, 102), (182, 120, 80), (134, 86, 58), (96, 62, 46)]
+        case .tunic: return [(73, 72, 78), (32, 102, 102), (32, 62, 130), (40, 110, 50), (80, 45, 120), (130, 40, 40), (70, 74, 84),
                              (100, 66, 40), (150, 120, 40)]
-        case .cape: return [(132, 32, 37), (32, 60, 140), (30, 100, 50), (90, 30, 120), (40, 36, 44), (160, 120, 30),
+        case .cape: return [(156, 50, 51), (32, 60, 140), (30, 100, 50), (90, 30, 120), (40, 36, 44), (160, 120, 30),
                             (190, 190, 200), (30, 110, 110)]
-        case .pants: return [(40, 62, 82), (80, 56, 40), (34, 34, 40), (40, 72, 44), (80, 80, 90), (150, 140, 110), (100, 36, 36)]
+        case .pants: return [(73, 72, 78), (40, 62, 82), (80, 56, 40), (34, 34, 40), (40, 72, 44), (80, 80, 90), (150, 140, 110), (100, 36, 36)]
         }
     }
 }
@@ -99,7 +99,7 @@ struct Appearance: Codable, Equatable {
     }
 }
 
-/// The hero drawn from Rafa's sprite sheet (tools/build_hero_sheet.py), recoloured with the player's choices:
+/// The hero drawn from Rafa's sprite sheet (tools/build_hero4.py), recoloured with the player's choices:
 /// every pixel that follows a creator colour is multiplied by how far that colour is from the one it was
 /// drawn in, so the shading of the original stays.
 enum HeroArt {
