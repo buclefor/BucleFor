@@ -1,0 +1,19 @@
+{
+  "name": "PixelGrove",
+  "displayName": "Fuentes Z",
+  "bundleId": "com.codigoneo.pixelgrove",
+  "version": "2.0",
+  "minimumOS": "15.0",
+  "infoPlist": {
+    "UIStatusBarHidden": true,
+    "UIRequiresFullScreen": true,
+    "UISupportedInterfaceOrientations": [
+      "UIInterfaceOrientationLandscapeRight",
+      "UIInterfaceOrientationLandscapeLeft"
+    ],
+    "UISupportedInterfaceOrientations~ipad": [
+      "UIInterfaceOrientationLandscapeRight",
+      "UIInterfaceOrientationLandscapeLeft"
+    ]
+  }
+}

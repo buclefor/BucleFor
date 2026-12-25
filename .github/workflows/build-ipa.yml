@@ -4,8 +4,13 @@ on:
   push:
     branches: [main]
     paths-ignore:
-      - "README.md"
+      - "**.md"
   workflow_dispatch:
+    inputs:
+      publish:
+        description: "Publish the IPAs as a new release (off = only check that everything builds)"
+        type: boolean
+        default: true
 
 permissions:
   contents: write
@@ -19,8 +24,32 @@ env:
   RELEASES_TO_KEEP: 5
 
 jobs:
+  list-apps:
+    runs-on: ubuntu-latest
+    outputs:
+      apps: ${{ steps.list.outputs.apps }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Find every app folder
+        id: list
+        run: |
+          set -euo pipefail
+          echo "apps=$(cd apps && ls -d */ | sed 's#/$##' | jq -R . | jq -cs .)" >> "$GITHUB_OUTPUT"
+
   build:
-    runs-on: macos-latest
+    needs: list-apps
+    runs-on: macos-15
+    strategy:
+      fail-fast: false
+      # macOS runners are scarce at times; asking for one at a time gets them more reliably.
+      max-parallel: 1
+      matrix:
+        app: ${{ fromJson(needs.list-apps.outputs.apps) }}
+    defaults:
+      run:
+        working-directory: apps/${{ matrix.app }}
     steps:
       - name: Checkout
         uses: actions/checkout@v4
@@ -29,7 +58,7 @@ jobs:
         run: |
           set -euo pipefail
           mkdir -p build
-          python3 scripts/make_info_plist.py app.json build/Info.plist "${{ github.run_number }}" >> "$GITHUB_ENV"
+          python3 ../../scripts/make_info_plist.py app.json build/Info.plist "${{ github.run_number }}" >> "$GITHUB_ENV"
 
       - name: Compile app binary
         run: |
@@ -70,19 +99,65 @@ jobs:
           cd build
           zip -qry "${APP_EXECUTABLE}.ipa" Payload
 
+      - name: Upload IPA
+        uses: actions/upload-artifact@v4
+        with:
+          name: ipa-${{ matrix.app }}
+          path: apps/${{ matrix.app }}/build/*.ipa
+          if-no-files-found: error
+
+  release:
+    needs: [list-apps, build]
+    # Manual runs can skip publishing to just check that every app compiles.
+    # It still publishes when some app could not be built (for example when no runner was free):
+    # those apps keep the IPA of the previous release, so every fixed download link keeps working.
+    if: always() && needs.list-apps.result == 'success' && (github.event_name != 'workflow_dispatch' || inputs.publish)
+    runs-on: ubuntu-latest
+    steps:
+      - name: Download every IPA
+        uses: actions/download-artifact@v4
+        with:
+          pattern: ipa-*
+          merge-multiple: true
+          path: dist
+
+      - name: Reuse the previous IPA of any app that did not build
+        env:
+          GH_TOKEN: ${{ github.token }}
+          APPS: ${{ needs.list-apps.outputs.apps }}
+        run: |
+          set -euo pipefail
+          mkdir -p dist
+          for app in $(echo "$APPS" | jq -r '.[]'); do
+            if [ ! -f "dist/${app}.ipa" ]; then
+              echo "No new build of ${app}; keeping the previous one"
+              # An app that never built yet has nothing to fall back on: stop rather than publish without it.
+              gh release download --repo "$GITHUB_REPOSITORY" --pattern "${app}.ipa" --dir dist || { echo "::error::${app} has no IPA to publish"; exit 1; }
+            fi
+          done
+          ls dist/*.ipa
+
       - name: Publish release
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-          TAG="v${APP_VERSION}-build${{ github.run_number }}"
-          gh release create "$TAG" "build/${APP_EXECUTABLE}.ipa" \
+          TAG="build${{ github.run_number }}"
+          # A re-run of failed jobs keeps the run number: replace the files of that release instead.
+          if gh release view "$TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            gh release upload "$TAG" dist/*.ipa --repo "$GITHUB_REPOSITORY" --clobber
+            gh release edit "$TAG" --repo "$GITHUB_REPOSITORY" --latest
+          else
+          gh release create "$TAG" dist/*.ipa \
             --repo "$GITHUB_REPOSITORY" \
             --target "$GITHUB_SHA" \
-            --title "${APP_EXECUTABLE} ${APP_VERSION} (build ${{ github.run_number }})" \
+            --title "Apps (build ${{ github.run_number }})" \
             --notes "Built from ${GITHUB_SHA::7}: ${{ github.event.head_commit.message || 'manual run' }}" \
             --latest
-          echo "Direct download: https://github.com/${GITHUB_REPOSITORY}/releases/latest/download/${APP_EXECUTABLE}.ipa" >> "$GITHUB_STEP_SUMMARY"
+          fi
+          for ipa in dist/*.ipa; do
+            echo "Direct download: https://github.com/${GITHUB_REPOSITORY}/releases/latest/download/$(basename "$ipa")" >> "$GITHUB_STEP_SUMMARY"
+          done
 
       - name: Delete old releases
         env:

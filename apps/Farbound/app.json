@@ -1,0 +1,22 @@
+{
+  "name": "Farbound",
+  "displayName": "Farbound",
+  "bundleId": "com.codigoneo.hexisles",
+  "version": "0.1",
+  "minimumOS": "15.0",
+  "infoPlist": {
+    "UIStatusBarHidden": true,
+    "UIRequiresFullScreen": true,
+    "UISupportedInterfaceOrientations": [
+      "UIInterfaceOrientationLandscapeRight",
+      "UIInterfaceOrientationLandscapeLeft",
+      "UIInterfaceOrientationPortrait"
+    ],
+    "UISupportedInterfaceOrientations~ipad": [
+      "UIInterfaceOrientationLandscapeRight",
+      "UIInterfaceOrientationLandscapeLeft",
+      "UIInterfaceOrientationPortrait",
+      "UIInterfaceOrientationPortraitUpsideDown"
+    ]
+  }
+}
